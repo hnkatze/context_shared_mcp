@@ -1490,6 +1490,136 @@ async function main(): Promise<void> {
     textOf(ghostKey),
   );
 
+  // ------------------------------------ the typed twin is derived, not authored
+
+  // Each check derives its expectation FROM the typed value and looks for it in
+  // the prose. A check against hard-coded strings would keep passing if the two
+  // renderings drifted apart; this one fails the moment they do.
+  type TwinCard = { cardKey: string; summary: string };
+  type TwinChange = { changeKey: string; title: string };
+  const twinOf = (r: CallResult): Record<string, unknown> | undefined =>
+    (r.structuredContent as Record<string, unknown> | undefined) ?? undefined;
+
+  const twinList = await client.callTool({
+    name: "list_cards",
+    arguments: { project: "disputeworks", limit: 1 },
+  });
+  const twinListValue = twinOf(twinList);
+  const twinListCards = (twinListValue?.["cards"] ?? []) as TwinCard[];
+  const twinListText = textOf(twinList);
+  check(
+    "list_cards returns a typed twin whose cards length equals its returned count",
+    twinListValue !== undefined &&
+      Array.isArray(twinListValue["cards"]) &&
+      twinListCards.length === twinListValue["returned"] &&
+      twinListValue["returned"] === 1,
+    JSON.stringify(twinListValue),
+  );
+  // total is the pre-limit match count, the one number a typed client cannot recompute.
+  check(
+    "list_cards typed total is the pre-limit count, and the prose states the same pair",
+    typeof twinListValue?.["total"] === "number" &&
+      twinListValue["total"] > twinListCards.length &&
+      twinListText.includes(
+        `${String(twinListValue["returned"])} of ${String(twinListValue["total"])} shown`,
+      ),
+    twinListText,
+  );
+  check(
+    "every card in the list twin has its key and summary in the prose",
+    twinListCards.length > 0 &&
+      twinListCards.every(
+        (c) => twinListText.includes(c.cardKey) && twinListText.includes(c.summary),
+      ),
+    twinListText,
+  );
+
+  const twinFull = await client.callTool({
+    name: "list_cards",
+    arguments: { project: "disputeworks" },
+  });
+  const twinFullCards = (twinOf(twinFull)?.["cards"] ?? []) as TwinCard[];
+  check(
+    "an unlimited list twin carries all cards and every one is in the prose",
+    twinFullCards.length > 1 &&
+      twinOf(twinFull)?.["total"] === twinFullCards.length &&
+      twinOf(twinFull)?.["returned"] === twinFullCards.length &&
+      textOf(twinFull).includes(`# Cards (${String(twinFullCards.length)})`) &&
+      twinFullCards.every((c) => textOf(twinFull).includes(c.cardKey)),
+    JSON.stringify(twinOf(twinFull)),
+  );
+
+  const twinSearch = await client.callTool({
+    name: "search_context",
+    arguments: { query: "idempotency" },
+  });
+  const twinSearchValue = twinOf(twinSearch);
+  const twinSearchCards = (twinSearchValue?.["cards"] ?? []) as TwinCard[];
+  const twinSearchChanges = (twinSearchValue?.["changes"] ?? []) as TwinChange[];
+  const twinSearchText = textOf(twinSearch);
+  check(
+    "search_context returns both arrays, no coverage when something matched, and the prose names every key",
+    Array.isArray(twinSearchValue?.["cards"]) &&
+      Array.isArray(twinSearchValue?.["changes"]) &&
+      twinSearchCards.length > 0 &&
+      twinSearchChanges.length > 0 &&
+      twinSearchValue?.["coverage"] === undefined &&
+      twinSearchCards.every((c) => twinSearchText.includes(c.cardKey)) &&
+      twinSearchChanges.every((c) => twinSearchText.includes(c.changeKey)),
+    twinSearchText,
+  );
+
+  const twinVoid = await client.callTool({
+    name: "search_context",
+    arguments: { project: "disputeworks", query: "zzqxnomatchterm" },
+  });
+  const twinVoidValue = twinOf(twinVoid);
+  const twinCoverage = twinVoidValue?.["coverage"] as
+    | { cards: number; changes: number; lastPublishedAt: string | null }
+    | undefined;
+  // A client must be able to render the void itself, so the counts travel with
+  // the empty arrays; the prose must state those same counts.
+  check(
+    "an empty search returns empty arrays plus coverage, and the prose states the same counts",
+    twinVoid.isError !== true &&
+      Array.isArray(twinVoidValue?.["cards"]) &&
+      (twinVoidValue["cards"] as unknown[]).length === 0 &&
+      (twinVoidValue["changes"] as unknown[]).length === 0 &&
+      twinCoverage !== undefined &&
+      twinCoverage.cards === twinFullCards.length &&
+      textOf(twinVoid).includes(
+        `${String(twinCoverage.cards)} cards and ${String(twinCoverage.changes)} change notes`,
+      ),
+    textOf(twinVoid),
+  );
+
+  // Only the two list tools earn a typed twin; a sentence or a confirmation does not.
+  const twinOthers = await Promise.all([
+    client.callTool({ name: "list_projects", arguments: {} }),
+    client.callTool({ name: "recent_changes", arguments: {} }),
+    client.callTool({ name: "whats_being_worked_on", arguments: { project: "checkout" } }),
+  ]);
+  check(
+    "the other tools return no typed twin",
+    twinOthers.every((r) => r.structuredContent === undefined),
+    JSON.stringify(twinOthers.map((r) => r.structuredContent)),
+  );
+
+  // A mis-encoded byte once shipped inside the DISPUTED label and reached the
+  // reader as the replacement character. Asserting it is absent keeps a broken
+  // encoding visible instead of letting it render as punctuation on every card.
+  const encodingProbe = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "disputeworks" },
+    }),
+  );
+  check(
+    "no replacement character leaks into rendered output",
+    !encodingProbe.includes("\uFFFD"),
+    encodingProbe,
+  );
+
   await rival.close();
   await client.close();
 

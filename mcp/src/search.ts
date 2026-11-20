@@ -1,9 +1,10 @@
 import * as z from "zod/v4";
 
 import { formatCard } from "./cards/format.js";
-import type { Card } from "./cards/repository.js";
 import { formatChange } from "./changes/format.js";
-import type { ChangeNote } from "./changes/repository.js";
+import { formatCoverage } from "./coverage.js";
+import type { CoverageScope } from "./coverage.js";
+import type { SearchResult } from "./structured.js";
 
 /**
  * One query shape for both entities. `limit` applies per kind rather than to
@@ -33,15 +34,14 @@ export type SearchInput = z.infer<typeof searchInputSchema>;
  * recent account by construction, and a reader who stops after the first entry
  * should stop on that one rather than on the fact it just invalidated.
  *
- * @returns null when nothing matched. Deliberately not a sentence: only the
- * caller knows how much the scope holds, so only the caller can tell an empty
- * board from a query that missed. A formatter that guessed would be the exact
- * lie this board exists to avoid.
+ * The only path from a search result to text. When nothing matched, the
+ * structured value carries `coverage` (only the caller can count what the scope
+ * holds, so only the caller can tell an empty board from a query that missed),
+ * and the sentence is derived from it. `scope` is the caller's own filter, which
+ * the result does not echo back.
  */
-export function formatResults(
-  cards: readonly Card[],
-  changes: readonly ChangeNote[],
-): string | null {
+export function formatResults(result: SearchResult, scope: CoverageScope): string {
+  const { cards, changes, coverage } = result;
   const blocks: string[] = [];
 
   if (changes.length > 0) {
@@ -54,5 +54,9 @@ export function formatResults(
     blocks.push(`# Cards (${cards.length})`, cards.map(formatCard).join("\n\n---\n\n"));
   }
 
-  return blocks.length === 0 ? null : blocks.join("\n\n");
+  if (blocks.length > 0) return blocks.join("\n\n");
+  if (coverage === undefined) {
+    throw new Error("An empty search result must carry coverage to be rendered");
+  }
+  return formatCoverage(scope, coverage);
 }

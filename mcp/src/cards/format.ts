@@ -1,5 +1,4 @@
-import type { CardPage } from "./repository.js";
-import type { Card } from "./repository.js";
+import type { ListCardsResult, StructuredCard } from "../structured.js";
 
 function section(title: string, lines: readonly string[]): readonly string[] {
   if (lines.length === 0) return [];
@@ -11,7 +10,7 @@ function section(title: string, lines: readonly string[]): readonly string[] {
  * evidence of doubt and not a verdict. The label leads, like STALE, so a
  * truncated read still carries it. Zero open disputes renders nothing.
  */
-function disputedLabel(card: Card): readonly string[] {
+function disputedLabel(card: StructuredCard): readonly string[] {
   if (card.openDisputes === 0) return [];
   return [
     `> **DISPUTED** — ${card.openDisputes} open dispute(s). A reader reported ` +
@@ -24,7 +23,7 @@ function disputedLabel(card: Card): readonly string[] {
  * Rendered for a reading agent rather than a browser: the why comes before the
  * detail, so a truncated read still carries the part that cannot be inferred.
  */
-export function formatCard(card: Card): string {
+export function formatCard(card: StructuredCard): string {
   const lines: string[] = [
     ...disputedLabel(card),
     `## ${card.summary}`,
@@ -53,11 +52,14 @@ const EMPTY_LIST =
   "that scope, not a failed search: nothing here has been written down yet.";
 
 /**
+ * The only path from a list_cards result to text: the markdown is derived from
+ * the structured value the tool also returns, never written beside it.
+ *
  * A stale card keeps its full body: it is labelled above the card rather than
  * dropped, because what used to be true is still evidence. The label leads so a
  * truncated read still carries the warning.
  */
-export function formatCardPage(page: CardPage): string {
+export function formatCardPage(page: ListCardsResult): string {
   if (page.cards.length === 0) return EMPTY_LIST;
 
   const shown =

@@ -24,7 +24,7 @@ import {
   reportCardProblemInputSchema,
   resolveDisputeInputSchema,
 } from "./disputes/schema.js";
-import { formatCoverage, scopeCoverage } from "./coverage.js";
+import { scopeCoverage } from "./coverage.js";
 import type { Db } from "./db/pool.js";
 import { withTenant } from "./db/pool.js";
 import { SKILL_DOC, USAGE_GUIDE } from "./guide.js";
@@ -35,14 +35,30 @@ import {
   UnusableProjectNameError,
 } from "./projects.js";
 import { formatResults, searchInputSchema } from "./search.js";
+import {
+  listCardsOutputSchema,
+  searchOutputSchema,
+  toListCardsResult,
+  toSearchResult,
+} from "./structured.js";
 
 type ToolResult = {
   content: { type: "text"; text: string }[];
   isError?: boolean;
+  structuredContent?: Record<string, unknown>;
 };
 
 function ok(text: string): ToolResult {
   return { content: [{ type: "text", text }] };
+}
+
+/**
+ * The SDK rejects a tool that declares an outputSchema but returns no
+ * structuredContent, and validates the value it does return. Errors skip that
+ * check (isError), so fail() stays text-only on the two structured tools too.
+ */
+function okStructured(text: string, structuredContent: Record<string, unknown>): ToolResult {
+  return { content: [{ type: "text", text }], structuredContent };
 }
 
 function fail(text: string): ToolResult {
@@ -66,7 +82,7 @@ function describePublishError(error: unknown): string {
  * first caller's tenant to everyone after them.
  */
 export function createContextServer(db: Db, orgId: string): McpServer {
-  const server = new McpServer({ name: "context-shared", version: "0.7.0" });
+  const server = new McpServer({ name: "context-shared", version: "0.8.0" });
 
   server.registerTool(
     "list_projects",
@@ -160,6 +176,7 @@ export function createContextServer(db: Db, orgId: string): McpServer {
         "the whole story, and to find out what somebody changed. Ask in plain prose. " +
         "Omitting project sweeps every project in the organization.",
       inputSchema: searchInputSchema,
+      outputSchema: searchOutputSchema,
     },
     async (input): Promise<ToolResult> => {
       try {
@@ -167,16 +184,16 @@ export function createContextServer(db: Db, orgId: string): McpServer {
           cards: input.kind === "change" ? [] : await searchCards(client, input),
           changes: input.kind === "card" ? [] : await searchChanges(client, input),
         }));
-        // One place decides what an empty search says. formatResults returns null
-        // rather than a sentence, because only this handler can tell an empty
-        // board from a query that missed — and the old sentence claimed the former.
-        const rendered = formatResults(results.cards, results.changes);
-        if (rendered !== null) return ok(rendered);
         const scope = { project: input.project, module: input.module };
-        const coverage = await withTenant(db, orgId, (client) =>
-          scopeCoverage(client, scope),
-        );
-        return ok(formatCoverage(scope, coverage));
+        // An empty result carries coverage, because only this handler can tell an
+        // empty board from a query that missed. The text is rendered from the same
+        // structured value the client receives.
+        const empty = results.cards.length === 0 && results.changes.length === 0;
+        const coverage = empty
+          ? await withTenant(db, orgId, (client) => scopeCoverage(client, scope))
+          : undefined;
+        const structured = toSearchResult(results.cards, results.changes, coverage);
+        return okStructured(formatResults(structured, scope), structured);
       } catch (error) {
         return fail(describe(error));
       }
@@ -196,11 +213,13 @@ export function createContextServer(db: Db, orgId: string): McpServer {
         "with open disputes is labelled DISPUTED with their number, never hidden " +
         "either (disputed_only shows only those).",
       inputSchema: listCardsInputSchema,
+      outputSchema: listCardsOutputSchema,
     },
     async (input): Promise<ToolResult> => {
       try {
         const page = await withTenant(db, orgId, (client) => listCards(client, input));
-        return ok(formatCardPage(page));
+        const structured = toListCardsResult(page);
+        return okStructured(formatCardPage(structured), structured);
       } catch (error) {
         return fail(describe(error));
       }
