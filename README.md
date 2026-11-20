@@ -122,6 +122,22 @@ first is exactly the history loss change notes exist to prevent.
 `occurred_at` is when the change landed, not when somebody got around to
 writing it down — the feed orders by it, and correcting a note never moves it.
 
+## Limits, and refusals that help
+
+Every free-text field has a ceiling — `why_not_obvious` 4000, `summary` 200, each
+`gotchas` entry 500 — and every array holds at most 20 entries. A board that one
+agent can flood stops being readable for everyone, and the ceilings sit well above
+what the guides below ask for, so no honest card is refused. A refusal names the
+field and the limit.
+
+Two mistakes a caller actually makes get the same treatment:
+
+- an unknown `project` comes back with the nearest existing slugs, chosen by the
+  same `isConfusable` rule that guards creation — one rule decides what "near"
+  means, so the suggestion and the guard cannot drift apart;
+- an unknown `card_key` or `change_key` comes back with the keys that do exist,
+  the first twenty of them, sorted, saying how many there were in total.
+
 ## Reading the board, not guessing at it
 
 `search_context` is full text: it answers "where does this word appear", which is

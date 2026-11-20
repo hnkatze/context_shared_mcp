@@ -66,7 +66,7 @@ function describePublishError(error: unknown): string {
  * first caller's tenant to everyone after them.
  */
 export function createContextServer(db: Db, orgId: string): McpServer {
-  const server = new McpServer({ name: "context-shared", version: "0.6.0" });
+  const server = new McpServer({ name: "context-shared", version: "0.7.0" });
 
   server.registerTool(
     "list_projects",

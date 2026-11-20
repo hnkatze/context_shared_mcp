@@ -126,6 +126,17 @@ the call with \`create_project: true\` when the split is deliberate. That guard 
 what keeps \`bipbip-backoffice\` and \`bipbipbackoffice\` from becoming two boards
 that each hold half the truth.
 
+Tools that never create a project — claims, disputes — refuse an unknown name the
+same way, with the nearest slugs attached, so a typo costs one round trip rather
+than two.
+
+## Limits
+
+Every field has a ceiling and every array holds at most twenty entries; the exact
+numbers live in each tool's own schema, where they are enforced, and they are set
+well above what this guide asks for. A refusal names the field and its limit, so
+shorten the one thing rather than dropping the card.
+
 ## Naming a card, naming a change
 
 \`card_key\` is a stable kebab-case slug for the *fact*, not for the day you
@@ -242,5 +253,8 @@ As a card: anything already legible in the repository, the types, or the spec.
 A board of restated signatures is worse than an empty one.
 
 As a change note: anything you cannot anchor to a commit, PR, endpoint or file.
+
+Every field has a ceiling and every array twenty entries; each schema states its
+limit where it is enforced, so shorten what you wrote rather than dropping it.
 
 Call \`usage_guide\` on the server for the full contract.`;
