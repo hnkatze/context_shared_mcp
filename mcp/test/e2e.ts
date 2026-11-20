@@ -698,6 +698,181 @@ async function main(): Promise<void> {
     rivalProjects,
   );
 
+  // --- publish concurrency guard (expected_updated_at) ---
+  // Placed last and keyed on its own words so the earlier counts and searches
+  // never see these rows.
+  const versionOf = (text: string): string | undefined =>
+    /Version `([^`]+)`/.exec(text)?.[1];
+  const searchFor = async (query: string): Promise<string> =>
+    textOf(await client.callTool({ name: "search_context", arguments: { query } }));
+
+  const guardedFirst = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      card_key: "guard-ledger-rounding",
+      summary: "Zorblatt ledger rounds half to even",
+    }),
+  });
+  const versionOne = versionOf(textOf(guardedFirst));
+  // Without the version in the success text a caller has nothing to guard its next write with.
+  check("publish_context reports the version it created", versionOne !== undefined, textOf(guardedFirst));
+
+  const guardedUpdate = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      card_key: "guard-ledger-rounding",
+      summary: "Zorblatt ledger rounds half to even, winner",
+      // A different author from the one holding versionOne, so the refusal has a
+      // name to report that is not simply our own echoed back at us.
+      author: "guarded-winner",
+      expected_updated_at: versionOne,
+    }),
+  });
+  const versionTwo = versionOf(textOf(guardedUpdate));
+  // A matching version is the happy path; the new version must move or chained guarded writes could never be told apart.
+  check(
+    "a guarded republish with the current version updates and returns a new version",
+    guardedUpdate.isError !== true &&
+      textOf(guardedUpdate).startsWith("Updated") &&
+      versionTwo !== undefined &&
+      versionTwo !== versionOne,
+    textOf(guardedUpdate),
+  );
+
+  const stale = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      card_key: "guard-ledger-rounding",
+      summary: "Zorblatt ledger loser overwrite",
+      expected_updated_at: versionOne,
+    }),
+  });
+  check(
+    "a stale expected_updated_at is refused, naming who won and the version",
+    stale.isError === true &&
+      textOf(stale).includes("changed since you read it") &&
+      textOf(stale).includes("guarded-winner") &&
+      versionTwo !== undefined &&
+      textOf(stale).includes(versionTwo),
+    textOf(stale),
+  );
+  // The refusal text alone proves nothing: the data loss this guard exists to stop is a write that happens anyway.
+  const afterStale = await searchFor("Zorblatt ledger");
+  check(
+    "a refused stale publish wrote nothing",
+    afterStale.includes("winner") && !afterStale.includes("loser overwrite"),
+    afterStale,
+  );
+
+  const ghost = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      card_key: "guard-ghost-card",
+      summary: "Quixnarf phantom card that must never exist",
+      expected_updated_at: "2026-01-01T00:00:00.000Z",
+    }),
+  });
+  check(
+    "a guarded publish of a key that does not exist is refused",
+    ghost.isError === true && textOf(ghost).includes("no card"),
+    textOf(ghost),
+  );
+  // "Update version X" must not be satisfiable by creating a row that was never there.
+  const ghostSearch = await searchFor("Quixnarf phantom");
+  check(
+    "a refused guarded publish created nothing",
+    !ghostSearch.includes("guard-ghost-card") && !ghostSearch.includes("Quixnarf"),
+    ghostSearch,
+  );
+
+  const unguarded = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      card_key: "guard-ledger-rounding",
+      summary: "Zorblatt ledger deliberate unguarded overwrite",
+    }),
+  });
+  // The field is optional so existing callers must keep their last-write-wins behaviour.
+  const afterUnguarded = await searchFor("Zorblatt ledger");
+  check(
+    "omitting expected_updated_at still overwrites",
+    unguarded.isError !== true &&
+      textOf(unguarded).startsWith("Updated") &&
+      afterUnguarded.includes("deliberate unguarded overwrite"),
+    textOf(unguarded) + "\n" + afterUnguarded,
+  );
+
+  const raceBase = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      card_key: "guard-race-card",
+      summary: "Blimpwick race card baseline",
+    }),
+  });
+  const raceVersion = versionOf(textOf(raceBase));
+  // Check-then-write must be atomic: two writers holding the same version cannot both win.
+  const raced = await Promise.all(
+    ["alpha", "beta"].map((who) =>
+      client.callTool({
+        name: "publish_context",
+        arguments: cardPayload({
+          card_key: "guard-race-card",
+          summary: `Blimpwick race card by ${who}`,
+          expected_updated_at: raceVersion,
+        }),
+      }),
+    ),
+  );
+  const raceWins = raced.filter((r) => r.isError !== true).length;
+  const raceRefusals = raced.filter((r) => r.isError === true).length;
+  check(
+    "of two concurrent guarded publishes exactly one wins",
+    raceBase.isError !== true && raceWins === 1 && raceRefusals === 1,
+    raced.map((r) => textOf(r)).join("\n"),
+  );
+
+  const guardedChange = await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      change_key: "guard-change-note",
+      title: "Snazzlewick original change title",
+      supersedes_cards: [],
+    }),
+  });
+  const changeVersion = versionOf(textOf(guardedChange));
+  const changeUpdate = await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      change_key: "guard-change-note",
+      title: "Snazzlewick first correction",
+      supersedes_cards: [],
+      author: "note-winner",
+      expected_updated_at: changeVersion,
+    }),
+  });
+  const staleChange = await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      change_key: "guard-change-note",
+      title: "Snazzlewick stale correction",
+      supersedes_cards: [],
+      expected_updated_at: changeVersion,
+    }),
+  });
+  // Change notes have their own publish path, so the guard needs its own proof; the intermediate correction makes the version stale.
+  const changeSearch = await searchFor("Snazzlewick");
+  check(
+    "a stale correction of a change note is refused and writes nothing",
+    changeVersion !== undefined &&
+      changeUpdate.isError !== true &&
+      staleChange.isError === true &&
+      textOf(staleChange).includes("changed since you read it") &&
+      textOf(staleChange).includes("note-winner") &&
+      changeSearch.includes("first correction") &&
+      !changeSearch.includes("stale correction"),
+    textOf(staleChange) + "\n" + changeSearch,
+  );
+
   await rival.close();
   await client.close();
 

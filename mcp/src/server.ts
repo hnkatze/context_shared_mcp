@@ -58,7 +58,7 @@ function describePublishError(error: unknown): string {
  * first caller's tenant to everyone after them.
  */
 export function createContextServer(db: Db, orgId: string): McpServer {
-  const server = new McpServer({ name: "context-shared", version: "0.3.0" });
+  const server = new McpServer({ name: "context-shared", version: "0.4.0" });
 
   server.registerTool(
     "list_projects",
@@ -99,7 +99,8 @@ export function createContextServer(db: Db, orgId: string): McpServer {
           ? ` New project on the board: \`${result.project}\`.`
           : "";
         return ok(
-          `${verb} \`${result.cardKey}\` in ${result.project}/${input.module}.${note}`,
+          `${verb} \`${result.cardKey}\` in ${result.project}/${input.module}.${note}` +
+            ` Version \`${result.updatedAt}\`.`,
         );
       } catch (error) {
         return fail(describePublishError(error));
@@ -133,7 +134,8 @@ export function createContextServer(db: Db, orgId: string): McpServer {
             : "";
         return ok(
           `${verb} change \`${result.changeKey}\` in ` +
-            `${result.project}/${input.module}.${projectNote}${staleNote}`,
+            `${result.project}/${input.module}.${projectNote}${staleNote}` +
+            ` Version \`${result.updatedAt}\`.`,
         );
       } catch (error) {
         return fail(describePublishError(error));

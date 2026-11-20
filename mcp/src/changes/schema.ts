@@ -8,6 +8,7 @@ import { sourceRefSchema } from "../refs.js";
  * cast error from three layers down.
  */
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ][\d:.+-]*Z?)?$/;
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}[T ][\d:.+-]*Z?$/;
 
 export const testCaseSchema = z.object({
   scenario: z.string().min(1).describe("What a tester does, in one line"),
@@ -76,6 +77,16 @@ export const publishChangeInputSchema = z.object({
     .describe(
       "When the change landed, if that is not today. Defaults to now on a new note, " +
         "and is left untouched when an existing note is corrected.",
+    ),
+  expected_updated_at: z
+    .string()
+    .regex(ISO_TIMESTAMP)
+    .optional()
+    .describe(
+      "The `updated_at` of the version you are replacing, exactly as the server " +
+        "handed it out. Provide it and the publish is refused — writing nothing — " +
+        "if somebody republished the note since, and the refusal names who did. " +
+        "Omit it and the publish overwrites in place.",
     ),
   create_project: z
     .boolean()

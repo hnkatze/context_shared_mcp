@@ -35,6 +35,7 @@ export type PublishChangeResult = {
   readonly created: boolean;
   readonly project: string;
   readonly projectCreated: boolean;
+  readonly updatedAt: string;
   readonly supersededCards: readonly string[];
 };
 
@@ -45,9 +46,44 @@ export async function publishChange(
 ): Promise<PublishChangeResult> {
   const project = await resolveProject(client, orgId, input.project, input.create_project);
 
+  // A guarded publish locks the row before reading it, which is what makes the
+  // check and the write one step: a competing publish blocks here and then
+  // reads the version the winner committed. The unguarded path pays nothing.
+  if (input.expected_updated_at !== undefined) {
+    const current = await client.query<{ author: string; updated_at: Date }>(
+      `select author, updated_at from change_notes
+        where project_id = $1 and change_key = $2
+          for update`,
+      [project.id, input.change_key],
+    );
+    const held = current.rows[0];
+    if (held === undefined) {
+      throw new Error(
+        `There is no change note \`${input.change_key}\` in ${project.slug} to ` +
+          "correct: `expected_updated_at` was given, so nothing was created. " +
+          "Publish without it to write the note.",
+      );
+    }
+    // Compared as the strings the server hands out, never in SQL: updated_at
+    // carries microseconds and toISOString truncates to milliseconds, so a
+    // caller echoing back exactly what it was given must still match.
+    if (held.updated_at.toISOString() !== input.expected_updated_at) {
+      throw new Error(
+        `\`${input.change_key}\` changed since you read it: ${held.author} ` +
+          `corrected it at ${held.updated_at.toISOString()}. Re-read the note ` +
+          "and publish again with that version, or omit `expected_updated_at` " +
+          "to overwrite deliberately.",
+      );
+    }
+  }
+
   // xmax is zero on a freshly inserted row, so it distinguishes an insert from
   // an update without a second round trip.
-  const result = await client.query<{ change_key: string; created: boolean }>(
+  const result = await client.query<{
+    change_key: string;
+    created: boolean;
+    updated_at: Date;
+  }>(
     `insert into change_notes (
        org_id, project_id, module, change_key, title, what_changed, why, impact,
        do_this, do_not, test_cases, source_refs, supersedes_cards, tags, author,
@@ -74,7 +110,7 @@ export async function publishChange(
        -- already carries now() from the coalesce above. Correcting the wording
        -- of a note must not move the date the change actually landed.
        occurred_at      = coalesce($16::timestamptz, change_notes.occurred_at)
-     returning change_key, (xmax = 0) as created`,
+     returning change_key, (xmax = 0) as created, updated_at`,
     [
       orgId,
       project.id,
@@ -100,6 +136,7 @@ export async function publishChange(
   return {
     changeKey: row.change_key,
     created: row.created,
+    updatedAt: row.updated_at.toISOString(),
     project: project.slug,
     projectCreated: project.created,
     supersededCards: input.supersedes_cards,

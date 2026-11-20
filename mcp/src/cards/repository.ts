@@ -30,6 +30,7 @@ export type Card = {
 export type PublishResult = {
   readonly cardKey: string;
   readonly created: boolean;
+  readonly updatedAt: string;
   readonly project: string;
   readonly projectCreated: boolean;
 };
@@ -42,9 +43,44 @@ export async function publishCard(
   const project = await resolveProject(client, orgId, input.project, input.create_project);
   const projectId = project.id;
 
+  // A guarded publish locks the row before reading it, which is what makes the
+  // check and the write one step: a competing publish blocks here and then
+  // reads the version the winner committed. The unguarded path pays nothing.
+  if (input.expected_updated_at !== undefined) {
+    const current = await client.query<{ author: string; updated_at: Date }>(
+      `select author, updated_at from cards
+        where project_id = $1 and card_key = $2
+          for update`,
+      [projectId, input.card_key],
+    );
+    const held = current.rows[0];
+    if (held === undefined) {
+      throw new Error(
+        `There is no card \`${input.card_key}\` in ${project.slug} to update: ` +
+          "`expected_updated_at` was given, so nothing was created. Publish " +
+          "without it to create the card.",
+      );
+    }
+    // Compared as the strings the server hands out, never in SQL: updated_at
+    // carries microseconds and toISOString truncates to milliseconds, so a
+    // caller echoing back exactly what it was given must still match.
+    if (held.updated_at.toISOString() !== input.expected_updated_at) {
+      throw new Error(
+        `\`${input.card_key}\` changed since you read it: ${held.author} ` +
+          `republished it at ${held.updated_at.toISOString()}. Re-read the card ` +
+          "and publish again with that version, or omit `expected_updated_at` " +
+          "to overwrite deliberately.",
+      );
+    }
+  }
+
   // xmax is zero on a freshly inserted row, so it distinguishes an insert from
   // an update without a second round trip.
-  const result = await client.query<{ card_key: string; created: boolean }>(
+  const result = await client.query<{
+    card_key: string;
+    created: boolean;
+    updated_at: Date;
+  }>(
     `insert into cards (
        org_id, project_id, module, card_key, summary, why_not_obvious,
        decisions, gotchas, consumer_notes, source_refs, tags, author
@@ -59,7 +95,7 @@ export async function publishCard(
        source_refs     = excluded.source_refs,
        tags            = excluded.tags,
        author          = excluded.author
-     returning card_key, (xmax = 0) as created`,
+     returning card_key, (xmax = 0) as created, updated_at`,
     [
       orgId,
       projectId,
@@ -81,6 +117,7 @@ export async function publishCard(
   return {
     cardKey: row.card_key,
     created: row.created,
+    updatedAt: row.updated_at.toISOString(),
     project: project.slug,
     projectCreated: project.created,
   };

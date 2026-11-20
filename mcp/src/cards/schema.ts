@@ -2,6 +2,8 @@ import * as z from "zod/v4";
 
 import { sourceRefSchema } from "../refs.js";
 
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}[T ][\d:.+-]*Z?$/;
+
 export const decisionSchema = z.object({
   choice: z.string().min(1).describe("What was decided"),
   rejected: z.string().min(1).describe("The alternative that was turned down"),
@@ -38,6 +40,16 @@ export const publishInputSchema = z.object({
     .describe("Verifiable anchors, so a card written from a stale session can be checked"),
   tags: z.array(z.string().min(1)).default([]),
   author: z.string().min(1),
+  expected_updated_at: z
+    .string()
+    .regex(ISO_TIMESTAMP)
+    .optional()
+    .describe(
+      "The `updated_at` of the version you are replacing, exactly as the server " +
+        "handed it out. Provide it and the publish is refused — writing nothing — " +
+        "if somebody republished the card since, and the refusal names who did. " +
+        "Omit it and the publish overwrites in place.",
+    ),
   create_project: z
     .boolean()
     .default(false)
