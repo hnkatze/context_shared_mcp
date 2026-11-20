@@ -35,8 +35,12 @@ export const reportCardProblemInputSchema = z.object({
   evidence: z
     .string()
     .min(1)
+    .max(2000)
     .optional()
-    .describe("How to check it: an endpoint, a commit, a log line, a failing call"),
+    .describe(
+      "How to check it: an endpoint, a commit, a log line, a failing call. " +
+        "2000 characters",
+    ),
 });
 
 export type ReportCardProblemInput = z.infer<typeof reportCardProblemInputSchema>;

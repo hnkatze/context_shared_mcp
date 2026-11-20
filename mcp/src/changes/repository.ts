@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 
 import { looseQuery } from "../fts.js";
-import { resolveProject } from "../projects.js";
+import { describeKeys, listKeys, resolveProject } from "../projects.js";
 import type { SourceRef } from "../refs.js";
 import type { SearchInput } from "../search.js";
 import type { PublishChangeInput, RecentChangesInput } from "./schema.js";
@@ -58,10 +58,13 @@ export async function publishChange(
     );
     const held = current.rows[0];
     if (held === undefined) {
+      // Same reason as the card path: the refusal hands back the keys that do
+      // exist instead of sending the caller off to look for them.
+      const listed = await listKeys(client, project.id, "change");
       throw new Error(
         `There is no change note \`${input.change_key}\` in ${project.slug} to ` +
           "correct: `expected_updated_at` was given, so nothing was created. " +
-          "Publish without it to write the note.",
+          describeKeys(project.slug, "change", listed),
       );
     }
     // Compared as the strings the server hands out, never in SQL: updated_at

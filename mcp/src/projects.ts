@@ -115,6 +115,87 @@ export async function resolveProject(
   return { id: project.id, slug, created: project.created };
 }
 
+const MAX_SUGGESTIONS = 5;
+
+/** Ceiling on how many existing keys a refusal lists. */
+export const MAX_LISTED_KEYS = 20;
+
+/**
+ * For tools that never create a project: an unknown slug is a refusal, and the
+ * refusal names the nearest existing slugs so a typo is fixable without another
+ * round trip. "Near" is decided by isConfusable, the same rule that guards
+ * creation, so the two cannot drift apart.
+ * @param action what the tool is, e.g. "A claim", used in the refusal
+ * @throws Error naming up to five nearest slugs, or saying plainly there are none
+ */
+export async function requireExistingProject(
+  client: PoolClient,
+  project: string,
+  action: string,
+): Promise<string> {
+  const result = await client.query<{ id: string }>(
+    "select id from projects where slug = $1",
+    [project],
+  );
+  const id = result.rows[0]?.id;
+  if (id !== undefined) return id;
+
+  const slug = toSlug(project);
+  const nearest = (await listProjects(client))
+    .map((p) => p.slug)
+    .filter((candidate) => isConfusable(slug, candidate))
+    .slice(0, MAX_SUGGESTIONS);
+  const hint =
+    nearest.length === 0
+      ? "There is nothing near that name on the board; list_projects shows what exists."
+      : `Did you mean ${nearest.map((s) => `\`${s}\``).join(", ")}?`;
+  throw new Error(
+    `There is no project \`${project}\` on this board. ${action} never creates ` +
+      `one, so nothing was written. ${hint}`,
+  );
+}
+
+export type KeyKind = "card" | "change";
+
+/**
+ * Up to twenty keys that exist in a project, sorted, so a refusal for an
+ * unknown card_key or change_key can say what to type instead.
+ * @returns the keys, and how many exist in total when more than were listed
+ */
+export async function listKeys(
+  client: PoolClient,
+  projectId: string,
+  kind: KeyKind,
+): Promise<{ readonly keys: readonly string[]; readonly total: number }> {
+  const table = kind === "card" ? "cards" : "change_notes";
+  const column = kind === "card" ? "card_key" : "change_key";
+  const result = await client.query<{ key: string; total: string }>(
+    `select ${column} as key, count(*) over ()::text as total
+       from ${table} where project_id = $1
+      order by ${column} limit $2`,
+    [projectId, MAX_LISTED_KEYS],
+  );
+  return {
+    keys: result.rows.map((row) => row.key),
+    total: Number(result.rows[0]?.total ?? 0),
+  };
+}
+
+/** One sentence naming the keys, for use inside a refusal. */
+export function describeKeys(
+  project: string,
+  kind: KeyKind,
+  listed: { readonly keys: readonly string[]; readonly total: number },
+): string {
+  const noun = kind === "card" ? "cards" : "change notes";
+  if (listed.keys.length === 0) return `${project} has no ${noun} yet.`;
+  const more =
+    listed.total > listed.keys.length
+      ? ` (first ${listed.keys.length} of ${listed.total})`
+      : "";
+  return `The ${noun} in ${project} are${more}: ${listed.keys.map((k) => `\`${k}\``).join(", ")}.`;
+}
+
 export function formatProjects(projects: readonly Project[]): string {
   if (projects.length === 0) return "This organization has no projects yet.";
   return projects

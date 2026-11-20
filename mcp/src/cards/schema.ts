@@ -5,9 +5,17 @@ import { sourceRefSchema } from "../refs.js";
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}[T ][\d:.+-]*Z?$/;
 
 export const decisionSchema = z.object({
-  choice: z.string().min(1).describe("What was decided"),
-  rejected: z.string().min(1).describe("The alternative that was turned down"),
-  reason: z.string().min(1).describe("Why the alternative lost"),
+  choice: z.string().min(1).max(500).describe("What was decided, at most 500 characters"),
+  rejected: z
+    .string()
+    .min(1)
+    .max(500)
+    .describe("The alternative that was turned down, at most 500 characters"),
+  reason: z
+    .string()
+    .min(1)
+    .max(500)
+    .describe("Why the alternative lost, at most 500 characters"),
 });
 
 export const publishInputSchema = z.object({
@@ -23,22 +31,39 @@ export const publishInputSchema = z.object({
     .string()
     .regex(/^[a-z0-9][a-z0-9-]{1,62}$/)
     .describe("Stable kebab-case slug for this fact. Republishing it updates the card"),
-  summary: z.string().min(1).describe("One line stating the fact"),
+  summary: z.string().min(1).max(200).describe("One line stating the fact, at most 200 characters"),
   why_not_obvious: z
     .string()
     .min(40)
+    .max(4000)
     .describe(
       "What a reader cannot learn from the code or the OpenAPI spec. If this can " +
-        "only restate the signature, there is no card worth publishing.",
+        "only restate the signature, there is no card worth publishing. At most 4000 characters.",
     ),
-  decisions: z.array(decisionSchema).default([]),
-  gotchas: z.array(z.string().min(1)).default([]),
-  consumer_notes: z.array(z.string().min(1)).default([]),
+  decisions: z
+    .array(decisionSchema)
+    .max(20)
+    .default([])
+    .describe("At most 20 entries"),
+  gotchas: z
+    .array(z.string().min(1).max(500))
+    .max(20)
+    .default([])
+    .describe("At most 20 entries, each at most 500 characters"),
+  consumer_notes: z
+    .array(z.string().min(1).max(500))
+    .max(20)
+    .default([])
+    .describe("At most 20 entries, each at most 500 characters"),
   source_refs: z
     .array(sourceRefSchema)
+    .max(20)
     .default([])
-    .describe("Verifiable anchors, so a card written from a stale session can be checked"),
-  tags: z.array(z.string().min(1)).default([]),
+    .describe(
+      "Verifiable anchors, so a card written from a stale session can be checked. " +
+        "At most 20 entries",
+    ),
+  tags: z.array(z.string().min(1)).max(20).default([]).describe("At most 20 entries"),
   author: z.string().min(1),
   expected_updated_at: z
     .string()

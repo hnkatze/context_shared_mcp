@@ -780,6 +780,13 @@ async function main(): Promise<void> {
     ghost.isError === true && textOf(ghost).includes("no card"),
     textOf(ghost),
   );
+  // The refusal has to hand back what does exist. A caller who typed the wrong
+  // key should not need a second round trip to discover the right one.
+  check(
+    "the refusal names the cards that do exist in that project",
+    textOf(ghost).includes("The cards in checkout"),
+    textOf(ghost),
+  );
   // "Update version X" must not be satisfiable by creating a row that was never there.
   const ghostSearch = await searchFor("Quixnarf phantom");
   check(
@@ -874,6 +881,23 @@ async function main(): Promise<void> {
       changeSearch.includes("first correction") &&
       !changeSearch.includes("stale correction"),
     textOf(staleChange) + "\n" + changeSearch,
+  );
+
+  // Same affordance on the change-note path: the note being corrected does not
+  // exist, so the refusal says which notes do.
+  const ghostNote = await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      change_key: "guard-ghost-note",
+      expected_updated_at: "2026-01-01T00:00:00.000Z",
+    }),
+  });
+  check(
+    "a guarded correction of a missing note lists the notes that do exist",
+    ghostNote.isError === true &&
+      textOf(ghostNote).includes("no change note") &&
+      textOf(ghostNote).includes("The change notes in checkout"),
+    textOf(ghostNote),
   );
 
   // ------------------------------------------------------ reading the board by sweep
@@ -1337,6 +1361,133 @@ async function main(): Promise<void> {
     "stale_only alone still lists the card nobody disputed",
     staleOnly.includes("wumpusfern-stale-only") && staleOnly.includes(bothKey),
     staleOnly,
+  );
+
+  // ------------------------------------------------ ceilings and guiding refusals
+
+  // A ceiling is only useful if the refusal tells the caller WHICH field to
+  // shorten and to WHAT. The text is asserted, not just isError, because the
+  // default zod message ("Too big: expected string to have <=200 characters")
+  // is only as good as the path the SDK prefixes to it.
+  const overlong = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "quillmarsh",
+      card_key: "quillmarsh-overlong",
+      summary: "x".repeat(201),
+    }),
+  });
+  check(
+    "an over-long summary is refused and the refusal names the field and the limit",
+    overlong.isError === true &&
+      textOf(overlong).includes("summary") &&
+      textOf(overlong).includes("200"),
+    textOf(overlong),
+  );
+
+  const overlongNote = await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      project: "quillmarsh",
+      change_key: "quillmarsh-overlong-note",
+      what_changed: "y".repeat(4001),
+    }),
+  });
+  check(
+    "an over-long what_changed is refused and the refusal names the field and the limit",
+    overlongNote.isError === true &&
+      textOf(overlongNote).includes("what_changed") &&
+      textOf(overlongNote).includes("4000"),
+    textOf(overlongNote),
+  );
+
+  const overlongEntry = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "quillmarsh",
+      card_key: "quillmarsh-overlong-entry",
+      gotchas: ["z".repeat(501)],
+    }),
+  });
+  check(
+    "an over-long gotchas entry is refused and the refusal names the field and the limit",
+    overlongEntry.isError === true &&
+      textOf(overlongEntry).includes("gotchas") &&
+      textOf(overlongEntry).includes("500"),
+    textOf(overlongEntry),
+  );
+
+  const manyTags = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "quillmarsh",
+      card_key: "quillmarsh-many-tags",
+      tags: Array.from({ length: 21 }, (_, i) => `quilltag${i}`),
+    }),
+  });
+  check(
+    "an array over 20 entries is refused and the refusal names the field and the limit",
+    manyTags.isError === true &&
+      textOf(manyTags).includes("tags") &&
+      textOf(manyTags).includes("20"),
+    textOf(manyTags),
+  );
+
+  const atLimit = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "quillmarsh",
+      card_key: "quillmarsh-at-limit",
+      summary: "x".repeat(200),
+      tags: Array.from({ length: 20 }, (_, i) => `quilltag${i}`),
+    }),
+  });
+  // The boundary itself: a ceiling set one too low would refuse real cards.
+  check("a card exactly at the ceilings is accepted", atLimit.isError !== true, textOf(atLimit));
+
+  // A near-miss of an existing project, through a tool that never creates one:
+  // the refusal must hand back the slug the caller most likely meant.
+  const nearProject = await client.callTool({
+    name: "claim_work",
+    arguments: { project: "quillmarch", subject: "mcp/src/quill", agent: "agent-one" },
+  });
+  check(
+    "an unknown project is refused and the nearest existing slug is named",
+    nearProject.isError === true && textOf(nearProject).includes("quillmarsh"),
+    textOf(nearProject),
+  );
+  check(
+    "the near-project refusal still says there is no such project",
+    textOf(nearProject).includes("no project"),
+    textOf(nearProject),
+  );
+
+  const farProject = await client.callTool({
+    name: "claim_work",
+    arguments: { project: "zzyzx-unrelated", subject: "mcp/src/quill", agent: "agent-one" },
+  });
+  check(
+    "an unknown project with nothing near it says so plainly",
+    farProject.isError === true &&
+      textOf(farProject).includes("no project") &&
+      textOf(farProject).includes("nothing near"),
+    textOf(farProject),
+  );
+
+  // Regression guard: the guarded publish must keep refusing a missing key,
+  // and must not create the card as a side effect of refusing it.
+  const ghostKey = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "quillmarsh",
+      card_key: "quillmarsh-ghost",
+      expected_updated_at: "2026-01-01T00:00:00.000Z",
+    }),
+  });
+  check(
+    "a guarded publish on a card_key that does not exist is still refused",
+    ghostKey.isError === true && textOf(ghostKey).includes("no card"),
+    textOf(ghostKey),
   );
 
   await rival.close();

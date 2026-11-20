@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 
 import { looseQuery } from "../fts.js";
-import { resolveProject } from "../projects.js";
+import { describeKeys, listKeys, resolveProject } from "../projects.js";
 import type { SourceRef } from "../refs.js";
 import type { SearchInput } from "../search.js";
 import type { ListCardsInput, PublishInput } from "./schema.js";
@@ -57,10 +57,13 @@ export async function publishCard(
     );
     const held = current.rows[0];
     if (held === undefined) {
+      // Naming the keys that do exist turns a dead end into one round trip: the
+      // caller came looking for a card and left knowing which cards there are.
+      const listed = await listKeys(client, projectId, "card");
       throw new Error(
         `There is no card \`${input.card_key}\` in ${project.slug} to update: ` +
-          "`expected_updated_at` was given, so nothing was created. Publish " +
-          "without it to create the card.",
+          "`expected_updated_at` was given, so nothing was created. " +
+          describeKeys(project.slug, "card", listed),
       );
     }
     // Compared as the strings the server hands out, never in SQL: updated_at

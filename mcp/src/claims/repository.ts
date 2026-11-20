@@ -1,5 +1,7 @@
 import type { PoolClient } from "pg";
 
+import { requireExistingProject } from "../projects.js";
+
 import type {
   ActiveClaimsInput,
   ClaimWorkInput,
@@ -45,30 +47,6 @@ function toClaim(row: ClaimRow): Claim {
 }
 
 /**
- * Claims never create a project, so an unknown slug is a refusal rather than an
- * insert. resolveProject cannot be reused here: its `allowCreate` flag is about
- * overriding the near-miss guard, not about refusing a new name.
- */
-async function requireProject(
-  client: PoolClient,
-  project: string,
-): Promise<string> {
-  const result = await client.query<{ id: string }>(
-    "select id from projects where slug = $1",
-    [project],
-  );
-  const id = result.rows[0]?.id;
-  if (id === undefined) {
-    throw new Error(
-      `There is no project \`${project}\` on this board. A claim never creates ` +
-        "one — publish something into it first, or check list_projects for the " +
-        "name in use.",
-    );
-  }
-  return id;
-}
-
-/**
  * Creates the claim, or extends the caller's own one: the conflict clause rides
  * on the unique index over (project, lower(subject), lower(agent)), so this is
  * one statement rather than a read-then-write that two agents could interleave.
@@ -81,7 +59,7 @@ export async function claimWork(
   orgId: string,
   input: ClaimWorkInput,
 ): Promise<ClaimResult> {
-  const projectId = await requireProject(client, input.project);
+  const projectId = await requireExistingProject(client, input.project, "A claim");
 
   const claimed = await client.query<ClaimRow & { created: boolean }>(
     `insert into claims (org_id, project_id, subject, agent, note, expires_at)
@@ -128,7 +106,7 @@ export async function releaseWork(
   client: PoolClient,
   input: ReleaseWorkInput,
 ): Promise<ReleaseResult> {
-  const projectId = await requireProject(client, input.project);
+  const projectId = await requireExistingProject(client, input.project, "A claim");
 
   const deleted = await client.query<{ subject: string; agent: string }>(
     `delete from claims
