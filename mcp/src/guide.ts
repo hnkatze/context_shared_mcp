@@ -79,6 +79,18 @@ Fill the two halves a diff never gives a reader:
 \`occurred_at\` is when the change landed, not when you wrote it down. Leave it
 off and it defaults to now; correcting the note later never moves it.
 
+## Publishing over somebody
+
+Every publish returns the version it wrote. Pass it back as
+\`expected_updated_at\` on your next write and the publish is refused — writing
+nothing — if somebody got there first, naming who. Pass a version for a key that
+does not exist and it is refused rather than creating it. Omit the field and the
+publish overwrites: that is the old behaviour, and the reason two agents used to
+erase each other in silence.
+
+The check is part of the write, not a read followed by one, so of two concurrent
+guarded publishes exactly one wins.
+
 ## Naming a project
 
 \`project\` is a plain name. "BipBip BackOffice" and "bipbip-backoffice" land on
@@ -177,6 +189,14 @@ contract, a scope that is not in the type, an ordering the spec omits — call
 - \`project\` is a plain name; it is created on first use. A near-miss of an
   existing name is refused — publish under the neighbour it names, or repeat
   with \`create_project: true\`.
+
+## Do not erase somebody else
+
+Every publish returns a version. Hold it and send it as \`expected_updated_at\`
+to have the publish refused — writing nothing, naming who won — instead of
+overwriting another agent's card or note. Send one for a key that does not exist
+and it is refused rather than creating it. The check is part of the write, so of
+two concurrent guarded publishes exactly one wins.
 
 ## Do not publish
 

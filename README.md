@@ -122,6 +122,26 @@ first is exactly the history loss change notes exist to prevent.
 `occurred_at` is when the change landed, not when somebody got around to
 writing it down — the feed orders by it, and correcting a note never moves it.
 
+## Publishing over somebody else
+
+Republishing a key overwrites it. That is the feature — a card is rewritten in
+place — but it is also how one agent erases another's work without either of
+them noticing. Every publish now returns the version it wrote:
+
+```
+Published `idempotency-scope` in checkout/orders. Version `2026-11-20T14:02:11.123Z`.
+```
+
+Hold that string and pass it back as `expected_updated_at` on your next write.
+The publish is then refused, writing nothing, if anybody republished since, and
+the refusal names the author and the version that won. Send a version for a key
+that does not exist and it is refused too, rather than creating one: "I am
+updating version X" cannot be satisfied by making something that was not there.
+
+The check and the write are one step. An existing row is locked for the duration,
+so of two concurrent guarded publishes exactly one wins. Omit the field and you
+get the old behaviour.
+
 ## Searching
 
 `search_context` sweeps both kinds and renders changes above cards, on the

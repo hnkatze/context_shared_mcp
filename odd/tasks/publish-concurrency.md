@@ -24,9 +24,11 @@ Branch: `feat/publish-concurrency`, from `feat/claims-ttl` (which carries the cl
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1, S2, S3, S6, S7 | inline | pending |
-| T2 | S5 | inline | pending |
-| T3 | S4 | inline | pending |
+| T1 | S1, S2, S3, S6, S7 | inline | `69927d5` |
+| T2 | S5 | inline + `gentle-ai-worker` (e2e only) | `69927d5` |
+| T3 | S4 | inline | `260431b` |
+
+T1 and T2 landed in one commit on purpose: the refusal text is the behaviour a caller acts on, and its proof is the e2e that asserts it. 377 lines in total, under the review slice.
 
 ## Log
 
@@ -46,3 +48,11 @@ Branch: `feat/publish-concurrency`, from `feat/claims-ttl` (which carries the cl
 - **No change to `app.touch_updated_at`.** It stamps `now()`, the transaction start, so two overlapping publishes could in principle carry one timestamp. Both entities share that trigger, and changing it would alter `change_notes` behaviour nobody asked about. It does not matter here: a caller can only hold a version that was committed earlier, and `for update` makes the later transaction read the winner's row after it commits. Left alone deliberately.
 - **A plain `Error`, not a typed class.** Repositories in this codebase throw plain errors and `describe()` surfaces the message; a typed class would exist only to be caught and re-stringified.
 - **Version bumps to 0.4.0.** New optional input field, additive output field, no breaking change.
+
+**L4** — evidence, including the parts that did not go to plan:
+
+- **First RED attempt proved nothing.** Disabling the throw with `if (false && …)` failed to compile (`TS18048: 'held' is possibly 'undefined'` — the `false &&` breaks the narrowing from the earlier undefined check). A build failure is not a test failure, so it was discarded rather than reported as RED.
+- **Second RED attempt:** comparing the version against itself (`held.updated_at.toISOString() !== held.updated_at.toISOString()`) compiles and never throws. Result: exactly three checks failed — `a stale expected_updated_at is refused, naming who won and the version`, `a refused stale publish wrote nothing`, `of two concurrent guarded publishes exactly one wins` — exit 1. The rest of the suite stayed green, so the checks bind to the guard and not to something incidental. The file was restored with `git checkout --` and the same command returned `ALL MCP E2E TESTS PASSED`, exit 0.
+- **The worker flagged its own gap honestly:** it covered S1-S4, S6, S7 but not the S5 half about naming the author and the version. Closed afterwards by giving the winning republish a different `author` than the payload default (`guarded-winner`, `note-winner`), so the assertion proves the message names the other party instead of echoing the caller's own name.
+- **`npm test` → 127 checks ok**, 0 FAIL, three suites passed, exit 0. `scripts/db-test.sh` → all four suites passed, exit 0.
+- **Known limit of the concurrency proof:** over stdio the two racing publishes may be serialized by the transport, in which case exactly-one-winner holds trivially. The test therefore proves the outcome, not the `for update` lock specifically. The lock is what makes the outcome hold under real parallelism; the test cannot distinguish the two paths.
