@@ -157,10 +157,10 @@ the split is deliberate, `create_project: true` carries it through.
 ## Telling an agent how to use the board
 
 `usage_guide` returns the contract in prose: when to publish a card and when a
-change note, what clears each gate, how a project gets named, and how to search
-before asking a teammate. Called with `as_skill: true` it returns the same
-contract as a `SKILL.md`, so an agent can be handed the conventions without
-being handed this README.
+change note, what clears each gate, how a project gets named, how to search
+before asking a teammate, and when to claim a subject before touching it. Called
+with `as_skill: true` it returns the same contract as a `SKILL.md`, so an agent
+can be handed the conventions without being handed this README.
 
 ## The tools
 
@@ -171,7 +171,35 @@ being handed this README.
 | `recent_changes` | the feed, newest first, by `project` / `module` / `since` |
 | `publish_context` | a durable fact the code and the spec do not state |
 | `publish_change` | what you shipped, and what consumers must do and must not do |
+| `claim_work` | declare that you are working on a subject, until it expires |
+| `release_work` | drop your own claim when you are done |
+| `whats_being_worked_on` | the live claims, soonest to expire first |
 | `usage_guide` | the contract above, optionally as a `SKILL.md` |
+
+## Claims: coordination, not knowledge
+
+A card and a change note are things the board *knows*. A claim is different: who
+is working on what, right now, and it expires on its own. It lives in a third
+table and never enters the search index, so `search_context` will never return
+one — "what does this module do" and "is somebody in this file" are different
+questions with different lifetimes.
+
+`claim_work` takes a `project`, a `subject` and an `agent`. The subject is free
+text: a module, a directory, a file, a ticket. Two claims on one project overlap
+when their subjects are equal ignoring case, or when one holds the other at a
+`/` boundary — `mcp/src/oauth` and `mcp/src/oauth/routes.ts` collide,
+`mcp/src/oauth` and `mcp/src/oauthx` do not. Overlap is **reported, never
+enforced**: the board cannot see an editor, so a refusal would only stop the
+agent who asked.
+
+The TTL defaults to 45 minutes and is capped at 480. Re-claiming a subject you
+already hold extends it. `whats_being_worked_on` shows the live ones; expired
+claims are filtered on read, so nobody needs a write to see a truthful board.
+`release_work` releases only your own, and names the holder rather than
+deleting silently.
+
+Unlike a publish, a claim never creates a project. And `agent` is self-declared
+and unverifiable: a claim records who says they hold it, not who proved it.
 
 ## A note for serverless consumers
 

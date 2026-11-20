@@ -30,9 +30,9 @@ Branch: `feat/claims-ttl`. Route: inline (one coherent unit of behavior per task
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S2 | inline | `feat(claims): give the board a place to say who is working on what` |
-| T2 | S3, S4, S5, S6, S7, S10 | inline | `feat(claims): claim, release and inspect active work` |
-| T3 | S1, S8, S9 | inline | `docs(claims): explain the advisory claim rule and the TTL` |
+| T1 | S2 | inline | `7ed1a60` |
+| T2 | S3, S4, S5, S6, S7, S10 | inline | `445b241` |
+| T3 | S1, S8, S9 | inline | `7f13ad1` |
 
 ## Log
 
@@ -60,3 +60,13 @@ Branch: `feat/claims-ttl`. Route: inline (one coherent unit of behavior per task
 - The first GREEN attempt failed on my own test's fixtures: it reused org UUIDs that `0003_oauth_test.sql` already owns. Fixtures moved to `10101010…` / `20202020…`. Worth remembering: each suite owns its own UUID prefix.
 - `npm test` → 118 checks ok, 0 FAIL, three suites passed, exit 0. Ten of those checks are the claim lifecycle.
 - `resolveProject` cannot serve S8: its `allowCreate` flag overrides the near-miss guard, it does not refuse a new name. `claims/repository.ts` uses its own `requireProject`.
+
+**L5** — delivery shape, recorded because it outlived the task:
+
+- The three commits are ~931 authored changed lines, past the ~400-line review slice. The natural boundaries are already there (schema+test / code+tools / docs), so the publish step can chain them as three PRs in that order rather than one. Publishing is the human's decision, not part of this feature's implementation.
+- Known and accepted limitation: `releaseWork` deletes and then, only when nothing was deleted, reads the holders. Those are two statements, so a claim created in between could be named in the refusal message. It affects the wording of a message, never the tenancy or the advisory rule.
+
+**L6** — verification of the complete tree, before the commits:
+
+- `npm test` → 118 checks ok, 0 FAIL, `ALL MCP E2E TESTS PASSED`, `ALL HTTP E2E TESTS PASSED`, `ALL OAUTH E2E TESTS PASSED`, exit 0.
+- `scripts/db-test.sh` → `ALL TENANCY TESTS PASSED`, `ALL CHANGE NOTE TESTS PASSED`, `ALL OAUTH TESTS PASSED`, `ALL CLAIM TESTS PASSED`, exit 0.

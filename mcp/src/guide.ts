@@ -1,7 +1,9 @@
 export const USAGE_GUIDE = `# context_shared — how this board expects to be used
 
-The board holds two things, and choosing between them is the only decision you
-have to make before publishing.
+The board holds two kinds of knowledge, and choosing between them is the only
+decision you have to make before publishing. It also holds a third, shorter-lived
+thing — a claim — which is coordination rather than knowledge. See *Before you
+start editing*.
 
 | | **Card** | **Change note** |
 |---|---|---|
@@ -25,6 +27,26 @@ When you know something moved but not what to search for — the morning after
 someone else's deploy, or picking up a module a teammate has been in — call
 \`recent_changes\` instead. It is the feed: newest first, filterable by
 \`project\`, \`module\` and \`since\`.
+
+## Before you start editing
+
+Call \`whats_being_worked_on\`, then \`claim_work\` on the subject you are about
+to touch. A subject is free text: a module, a directory, a file or a ticket. Two
+claims overlap when their subjects are equal ignoring case, or when one holds the
+other at a \`/\` boundary — \`mcp/src/oauth\` covers
+\`mcp/src/oauth/routes.ts\`, and does not cover \`mcp/src/oauthx\`.
+
+An overlap is **reported, never enforced**. Nothing on this board can stop
+another agent; it can only tell you. Read the overlap, decide whether to
+coordinate or pick a different subject, and carry on.
+
+The claim expires on its own: 45 minutes by default, 480 at most. Re-claim the
+same subject to extend it. Call \`release_work\` when you are done — it releases
+only your own, and it names whoever does hold the subject rather than reporting a
+silent no-op.
+
+Claims are not knowledge. They never appear in \`search_context\`, and unlike a
+publish a claim never creates the project it names.
 
 ## Publishing a card
 
@@ -97,9 +119,10 @@ exist to prevent. \`orders-idempotency-window-2026-08\` is a good key.
 
 1. \`recent_changes\` when you come back to a module somebody else has touched.
 2. \`search_context\` before assuming, and before asking a person.
-3. Do the work.
-4. \`publish_change\` for what you shipped, \`publish_context\` for what you
-   learned that the code will never say.`;
+3. \`whats_being_worked_on\`, then \`claim_work\` on what you are about to touch.
+4. Do the work.
+5. \`publish_change\` for what you shipped, \`publish_context\` for what you
+   learned that the code will never say, then \`release_work\`.`;
 
 export const SKILL_DOC = `---
 name: context-shared
@@ -121,6 +144,14 @@ sweeps both kinds. Leave \`project\` unset to sweep the organization.
 
 When you know something moved but not what to search for — after a deploy, or
 picking up a module a teammate has been in — call \`recent_changes\`.
+
+## Claim before you edit
+
+\`whats_being_worked_on\`, then \`claim_work\` on the subject you are about to
+touch, before you touch it. Subjects overlap when equal ignoring case or when one
+holds the other at a \`/\` boundary. An overlap is reported, never enforced: read
+it and decide. The claim expires by itself — 45 minutes by default — and
+\`release_work\` only releases your own.
 
 ## Publish what you shipped
 
