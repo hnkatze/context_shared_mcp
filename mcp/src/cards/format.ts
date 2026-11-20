@@ -14,7 +14,7 @@ function section(title: string, lines: readonly string[]): readonly string[] {
 function disputedLabel(card: Card): readonly string[] {
   if (card.openDisputes === 0) return [];
   return [
-    `> **DISPUTED** — ${card.openDisputes} open dispute(s). A reader reported ` +
+    `> **DISPUTED** â€” ${card.openDisputes} open dispute(s). A reader reported ` +
       "this card as wrong and nobody has settled it. Treat it as unverified.",
     "",
   ];
