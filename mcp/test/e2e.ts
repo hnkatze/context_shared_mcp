@@ -146,6 +146,7 @@ async function resetCards(): Promise<void> {
       try {
         await client.query("begin");
         await client.query("select set_config('app.current_org_id', $1, true)", [orgId]);
+        await client.query("delete from claims");
         await client.query("delete from change_notes");
         await client.query("delete from cards");
         await client.query("delete from projects where slug not in ('checkout', 'billing')");
@@ -170,10 +171,95 @@ async function main(): Promise<void> {
   const tools = await client.listTools();
   const names = tools.tools.map((tool) => tool.name).sort();
   check(
-    "exposes the six tools",
+    "exposes the nine tools",
     names.join(",") ===
-      "list_projects,publish_change,publish_context,recent_changes,search_context,usage_guide",
+      "claim_work,list_projects,publish_change,publish_context,recent_changes," +
+        "release_work,search_context,usage_guide,whats_being_worked_on",
     `got: ${names.join(",")}`,
+  );
+
+  // ------------------------------------------- a claim is coordination, not knowledge
+
+  const claimed = await client.callTool({
+    name: "claim_work",
+    arguments: {
+      project: "checkout",
+      subject: "mcp/src/oauth",
+      agent: "agent-one",
+      note: "rewriting the consent page",
+    },
+  });
+  check("claim_work claims a subject", textOf(claimed).startsWith("Claimed"), textOf(claimed));
+  check("a lone claim reports no overlap", !textOf(claimed).includes("overlap"), textOf(claimed));
+
+  const nested = await client.callTool({
+    name: "claim_work",
+    arguments: { project: "checkout", subject: "mcp/src/oauth/routes.ts", agent: "agent-two" },
+  });
+  check(
+    "a nested subject overlaps the directory that holds it",
+    textOf(nested).includes("1 other claim(s) overlap"),
+    textOf(nested),
+  );
+  check(
+    "an overlap is reported, never refused",
+    nested.isError !== true && textOf(nested).startsWith("Claimed"),
+    textOf(nested),
+  );
+
+  const extended = await client.callTool({
+    name: "claim_work",
+    arguments: {
+      project: "checkout",
+      subject: "mcp/src/oauth",
+      agent: "agent-one",
+      ttl_minutes: 90,
+    },
+  });
+  check(
+    "re-claiming extends instead of duplicating",
+    textOf(extended).startsWith("Extended"),
+    textOf(extended),
+  );
+
+  const board = textOf(
+    await client.callTool({ name: "whats_being_worked_on", arguments: { project: "checkout" } }),
+  );
+  check("whats_being_worked_on lists both claims", board.includes("Active claims (2)"), board);
+
+  const unknown = await client.callTool({
+    name: "claim_work",
+    arguments: { project: "no-such-project", subject: "x", agent: "agent-one" },
+  });
+  check(
+    "a claim never creates the project it names",
+    unknown.isError === true && textOf(unknown).includes("no project"),
+    textOf(unknown),
+  );
+
+  const seized = await client.callTool({
+    name: "release_work",
+    arguments: { project: "checkout", subject: "mcp/src/oauth", agent: "agent-two" },
+  });
+  check(
+    "releasing a claim you do not hold names the holder",
+    seized.isError !== true && textOf(seized).includes("held by agent-one"),
+    textOf(seized),
+  );
+
+  const released = await client.callTool({
+    name: "release_work",
+    arguments: { project: "checkout", subject: "mcp/src/oauth", agent: "agent-one" },
+  });
+  check("the holder can release its own claim", textOf(released).startsWith("Released"), textOf(released));
+
+  const notFoundOnTheBoard = textOf(
+    await client.callTool({ name: "search_context", arguments: { query: "rewriting the consent page" } }),
+  );
+  check(
+    "a claim never shows up in search_context",
+    !notFoundOnTheBoard.includes("mcp/src/oauth"),
+    notFoundOnTheBoard,
   );
 
   const projects = textOf(await client.callTool({ name: "list_projects", arguments: {} }));

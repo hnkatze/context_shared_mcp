@@ -6,6 +6,17 @@ import { publishInputSchema } from "./cards/schema.js";
 import { formatChanges } from "./changes/format.js";
 import { publishChange, recentChanges, searchChanges } from "./changes/repository.js";
 import { publishChangeInputSchema, recentChangesInputSchema } from "./changes/schema.js";
+import {
+  formatActiveClaims,
+  formatClaimResult,
+  formatReleaseResult,
+} from "./claims/format.js";
+import { activeClaims, claimWork, releaseWork } from "./claims/repository.js";
+import {
+  activeClaimsInputSchema,
+  claimWorkInputSchema,
+  releaseWorkInputSchema,
+} from "./claims/schema.js";
 import type { Db } from "./db/pool.js";
 import { withTenant } from "./db/pool.js";
 import { SKILL_DOC, USAGE_GUIDE } from "./guide.js";
@@ -47,7 +58,7 @@ function describePublishError(error: unknown): string {
  * first caller's tenant to everyone after them.
  */
 export function createContextServer(db: Db, orgId: string): McpServer {
-  const server = new McpServer({ name: "context-shared", version: "0.2.0" });
+  const server = new McpServer({ name: "context-shared", version: "0.3.0" });
 
   server.registerTool(
     "list_projects",
@@ -168,6 +179,75 @@ export function createContextServer(db: Db, orgId: string): McpServer {
           recentChanges(client, input),
         );
         return ok(formatChanges(changes));
+      } catch (error) {
+        return fail(describe(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "claim_work",
+    {
+      description:
+        "Declare that you are working on a subject right now — a module, a " +
+        "directory, a file, a ticket. This is coordination state, not knowledge: it " +
+        "never appears in search_context, and it expires on its own. Call it before " +
+        "you start editing so the next agent sees you coming instead of finding " +
+        "your edits. Calling it again for the same subject extends the claim rather " +
+        "than stacking a second one. Overlapping claims are reported, never " +
+        "enforced: nothing here can stop another agent, only tell it.",
+      inputSchema: claimWorkInputSchema,
+    },
+    async (input): Promise<ToolResult> => {
+      try {
+        const result = await withTenant(db, orgId, (client) =>
+          claimWork(client, orgId, input),
+        );
+        return ok(formatClaimResult(result, input.project));
+      } catch (error) {
+        return fail(describe(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "release_work",
+    {
+      description:
+        "Drop your own claim when you are done, or when you are handing the subject " +
+        "to somebody else. Releasing a claim you do not hold is refused and names " +
+        "the holder: a claim belongs to whoever declared it, and a silent delete " +
+        "would be a way to seize someone else's work.",
+      inputSchema: releaseWorkInputSchema,
+    },
+    async (input): Promise<ToolResult> => {
+      try {
+        const result = await withTenant(db, orgId, (client) =>
+          releaseWork(client, input),
+        );
+        return ok(formatReleaseResult(result, input.project, input.subject));
+      } catch (error) {
+        return fail(describe(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "whats_being_worked_on",
+    {
+      description:
+        "The live claims: who is working on what right now, soonest to expire " +
+        "first. Call it before picking up a subject so you do not duplicate " +
+        "somebody else's work. Expired claims are never shown, so an empty answer " +
+        "means nobody declared anything — not that nobody is working.",
+      inputSchema: activeClaimsInputSchema,
+    },
+    async (input): Promise<ToolResult> => {
+      try {
+        const claims = await withTenant(db, orgId, (client) =>
+          activeClaims(client, input),
+        );
+        return ok(formatActiveClaims(claims, input.project));
       } catch (error) {
         return fail(describe(error));
       }
