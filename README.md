@@ -179,6 +179,18 @@ to it, guarded with `expected_updated_at`. `resolve_dispute` closes every open
 dispute on a card and records who settled it and why — closing is not deleting,
 so the doubt and its settlement both stay on the record.
 
+## One result, two forms
+
+`list_cards` and `search_context` return `structuredContent` beside the markdown,
+declared by an `outputSchema`, so a client can render a card instead of parsing
+prose. The markdown is generated **from** that value: there is no second
+hand-written rendering to drift apart from it, which is why a client that ignores
+the structured half loses nothing and a reader who ignores the structure sees
+exactly what they saw before.
+
+The other tools stay text-only. A confirmation buys nothing from a structured
+twin.
+
 ## Publishing over somebody else
 
 Republishing a key overwrites it. That is the feature — a card is rewritten in

@@ -28,6 +28,13 @@ someone else's deploy, or picking up a module a teammate has been in — call
 \`recent_changes\` instead. It is the feed: newest first, filterable by
 \`project\`, \`module\` and \`since\`.
 
+## Two forms of the same answer
+
+\`list_cards\` and \`search_context\` also return the result as structured data,
+beside the markdown. Nothing changes for a reader: the prose is generated from
+that data, so it says what it always said. It matters to a client that wants to
+render cards as UI, or to filter them without matching on words.
+
 ## When a search comes back empty
 
 An empty \`search_context\` tells you about the board, not about your query alone:
@@ -197,7 +204,9 @@ picking up a module a teammate has been in — call \`recent_changes\`.
 \`card_key\`, \`stale_only\`, with the total next to the returned count. A card
 labelled superseded has been killed by a change note — read the change, not the
 card. An empty \`search_context\` reports what the scope holds and when it was last
-published, so "empty board" and "your words missed" are different answers.
+published, so "empty board" and "your words missed" are different answers. Both
+of those tools also return the result as structured data beside the prose, and
+the prose is generated from it, so the two cannot disagree.
 
 ## Claim before you edit
 

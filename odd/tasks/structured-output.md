@@ -24,9 +24,11 @@ Branch: `feat/structured-output`, from `feat/tool-affordances`.
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1, S2, S5 | worker | pending |
-| T2 | S3, S4, S6 | worker (e2e) | pending |
-| T3 | S1-S6 | inline (docs, 0.8.0) | pending |
+| T1 | S1, S2, S5 | worker | `81f20a3` |
+| T2 | S3, S4, S6 | worker + inline (encoding guard) | `81f20a3` |
+| T3 | S1-S6 | inline (docs, 0.8.0) | `fa6ee89` |
+
+Delivery: 338 authored lines in the feature commit, plus `559f1b6` for the encoding fix that was found on the way. Sixth link in the chain.
 
 ## Log
 
@@ -44,3 +46,11 @@ The parent declined `structuredContent` on every tool and set the condition for 
 - **Text unchanged (S3, S6).** The derivation must reproduce today's wording, and the existing 166 checks are the arbiter. If a wording change were desirable it would be a separate, visible decision — not a side effect of adding a field.
 - **Two tools, not fourteen (S4).** Lists gain from structure; confirmations do not.
 - **No new query (S5).** Structure is a serialization of what is already selected, so tenancy cannot widen by accident.
+
+**L4** — what the SDK actually required, and the defect found on the way:
+
+- **`outputSchema` is a full schema, not a raw shape.** The raw shape survives in a `@deprecated` overload. The SDK validates the result: a tool that declares a schema and omits `structuredContent` throws `ProtocolError InvalidParams`, and so does one whose structured value does not match. A result carrying `isError` skips validation, so refusals stay plain text with no structured twin to maintain.
+- **The worker reported no RED of the implementation**, and said why: its first three failures were its own wrong expectations (it assumed two cards in a project that later tests bring to four). It changed the checks to derive the numbers from the structured value instead of hardcoding them — which is the right instinct, and also means RED had to come from somewhere else.
+- **Sabotage RED:** rendering the prose from `page.cards.slice(0, 1)` while the structure carried every card failed six checks, including `an unlimited list twin carries all cards and every one is in the prose`. Restored by copy, `md5sum` identical, green again.
+- **A shipped defect surfaced:** `mcp/src/cards/format.ts` held byte `0x97` — an em dash in cp1252, invalid UTF-8 — inside the `DISPUTED` label, so every reader saw `�` between the word and the count. Every assertion checked the word `DISPUTED`, and the broken byte sat after it. Fixed in its own commit (`559f1b6`, one byte) because it changes rendered text, and pinned with a check that fails if U+FFFD appears in any rendered card.
+- GREEN: 174 checks in the stdio suite alone, three suites passed, exit 0. The earlier count of 166 was the whole trio; the worker's doubt about the arithmetic was resolved by counting per suite.
