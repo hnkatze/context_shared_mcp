@@ -26,11 +26,13 @@ Branch: `feat/card-disputes`, from `feat/board-retrieval`.
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S5 | worker | pending |
-| T2 | S1, S2, S4 | worker | pending |
-| T3 | S3, S7 | worker | pending |
-| T4 | S1-S7 | worker (e2e) | pending |
-| T5 | S1-S7 | inline (docs, 0.6.0) | pending |
+| T1 | S5 | worker | `d3c6b88` |
+| T2 | S1, S2, S4 | worker | `d3c6b88` |
+| T3 | S3, S7 | worker | `d3c6b88` |
+| T4 | S1-S7 | worker (e2e) | `d3c6b88` |
+| T5 | S1-S7 | inline (docs, 0.6.0) | `ee5828a` |
+
+Delivery: 1024 authored lines across two commits — more than a review slice, but it is one behaviour (a card carries doubt) plus its migration, its SQL suite and its e2e. Fourth link in the chain.
 
 ## Log
 
@@ -51,3 +53,11 @@ Taken: disputes, output size ceilings, actionable errors.
 - **Resolve closes every open dispute on the card (S4).** Resolving by id would force the caller to track ids it never asked for; the unit a human thinks in is "this card is no longer in doubt". The rows survive with `resolved_by`, so the audit trail is intact.
 - **The card is never edited (S6).** If the reporter is right, the fix is a republish by someone entitled to it, with `expected_updated_at` guarding the version. A board that let a consumer rewrite a fact would be worse than one that lets a fact rot.
 - **Both readings label it (S3).** A dispute that only shows in one of the two ways of reading the board is a dispute half the readers never see.
+
+**L4** — evidence, and the two things the worker caught in the spec:
+
+- The worker reported that `resolve_dispute` took a `note` the table had no column for, so it was echoed and **discarded**. That was a contradiction in this document (S4 asked for the note, S5's column list omitted it). Fixed by adding `resolution_note` with `check (resolution_note is null or resolved_at is not null)`: an input that is accepted and dropped is a lie about what the board recorded; an unread column is not.
+- It also flagged that `stale_only` + `disputed_only` had no check of its own, with the real risk named: a mix-up between the two parameters would filter on the wrong column and still look plausible. Two e2e checks added — a card satisfying both, and one satisfying only `stale_only`.
+- **Two of my own test attempts failed before the third worked**, both in the new SQL block. First failure: appended after the `cascade` section, which deletes the card on purpose and takes its disputes with it, so the `update` matched zero rows. My first diagnosis blamed the tenant GUC, added a harmless line and a wrong comment; the file's section order was the actual cause. The block now sits before the cascade, and the comment says why it has to.
+- **Sabotage RED:** dropping `and d.resolved_at is null` from the dispute lateral (both occurrences) turned exactly two checks red — `once resolved, the DISPUTED label disappears from list_cards` and `disputed_only no longer returns a resolved card` — exit 1. Restored by copy, `md5sum` identical.
+- GREEN: `db-test.sh` → five suites including `ALL DISPUTE TESTS PASSED`; `npm test` → 155 checks ok, 0 FAIL, three suites passed, exit 0.

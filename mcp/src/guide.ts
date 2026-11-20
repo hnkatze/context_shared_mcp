@@ -93,6 +93,15 @@ Fill the two halves a diff never gives a reader:
 \`occurred_at\` is when the change landed, not when you wrote it down. Leave it
 off and it defaults to now; correcting the note later never moves it.
 
+## When a card is wrong
+
+If a card contradicts what you can see, do not silently work around it and do not
+republish somebody else's fact. Call \`report_card_problem\` with what is wrong
+and the evidence: the card is then labelled as disputed in both readings, and its
+author can act on it. \`resolve_dispute\` closes the doubt once it is settled and
+records who settled it, and why. A dispute never edits the card — the fix, if
+there is one, is a guarded republish by somebody entitled to make it.
+
 ## Publishing over somebody
 
 Every publish returns the version it wrote. Pass it back as
@@ -219,6 +228,13 @@ to have the publish refused — writing nothing, naming who won — instead of
 overwriting another agent's card or note. Send one for a key that does not exist
 and it is refused rather than creating it. The check is part of the write, so of
 two concurrent guarded publishes exactly one wins.
+
+## When a card is wrong
+
+\`report_card_problem\` records that a card contradicts what you can see: the
+dispute is labelled in both readings and its author can act on it. Do not
+republish somebody else's fact to fix it. \`resolve_dispute\` closes the doubt and
+keeps the record.
 
 ## Do not publish
 

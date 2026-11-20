@@ -126,9 +126,10 @@ writing it down — the feed orders by it, and correcting a note never moves it.
 
 `search_context` is full text: it answers "where does this word appear", which is
 the wrong tool for "show me everything about checkout". `list_cards` is the
-deterministic read. Filters `project`, `module`, `tags`, `card_key` and
-`stale_only`, ordered `project, module, card_key` so the same query always gives
-the same page, and it reports how many matched next to how many it returned:
+deterministic read. Filters `project`, `module`, `tags`, `card_key`,
+`stale_only` and `disputed_only`, ordered `project, module, card_key` so the same
+query always gives the same page, and it reports how many matched next to how
+many it returned:
 
 ```
 # Cards (3 of 12 shown — raise limit or narrow the filters)
@@ -144,6 +145,23 @@ empty scope and a query that missed are different sentences on purpose — the f
 means nobody has documented this yet, the second means try again.
 `list_projects` carries the same signal per project: `(4 cards, 2 changes, last
 published 2026-11-02, 3 weeks ago)`.
+
+## When a card is wrong
+
+A change note can mark a card stale, but only whoever changed the code writes
+one. The party that finds a card wrong is the one reading it, and that had
+nowhere to go. `report_card_problem` opens a dispute: who, what is wrong, and
+optionally the evidence.
+
+A disputed card is **labelled in both readings** — `list_cards` and
+`search_context` — with the number of open disputes, and `disputed_only` audits
+the board the way `stale_only` does. The two filters combine with AND.
+
+A dispute never edits the card: the text somebody published stays exactly as they
+left it. If the reporter is right, the fix is a republish by whoever is entitled
+to it, guarded with `expected_updated_at`. `resolve_dispute` closes every open
+dispute on a card and records who settled it and why — closing is not deleting,
+so the doubt and its settlement both stay on the record.
 
 ## Publishing over somebody else
 
@@ -212,6 +230,8 @@ can be handed the conventions without being handed this README.
 | `list_projects` | what exists, and how many cards and changes each project holds |
 | `search_context` | the board, both kinds, asked in plain prose |
 | `list_cards` | every card that matches, deterministically, with stale ones labelled |
+| `report_card_problem` | say that a card contradicts what you can see |
+| `resolve_dispute` | close the doubts on a card once they are settled |
 | `recent_changes` | the feed, newest first, by `project` / `module` / `since` |
 | `publish_context` | a durable fact the code and the spec do not state |
 | `publish_change` | what you shipped, and what consumers must do and must not do |
