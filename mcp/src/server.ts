@@ -18,6 +18,12 @@ import {
   claimWorkInputSchema,
   releaseWorkInputSchema,
 } from "./claims/schema.js";
+import { formatReport, formatResolve } from "./disputes/format.js";
+import { reportCardProblem, resolveDispute } from "./disputes/repository.js";
+import {
+  reportCardProblemInputSchema,
+  resolveDisputeInputSchema,
+} from "./disputes/schema.js";
 import { formatCoverage, scopeCoverage } from "./coverage.js";
 import type { Db } from "./db/pool.js";
 import { withTenant } from "./db/pool.js";
@@ -60,7 +66,7 @@ function describePublishError(error: unknown): string {
  * first caller's tenant to everyone after them.
  */
 export function createContextServer(db: Db, orgId: string): McpServer {
-  const server = new McpServer({ name: "context-shared", version: "0.5.0" });
+  const server = new McpServer({ name: "context-shared", version: "0.6.0" });
 
   server.registerTool(
     "list_projects",
@@ -186,13 +192,59 @@ export function createContextServer(db: Db, orgId: string): McpServer {
         "about a module rather than a guess at a query. All filters are optional; " +
         "omitting them sweeps the organization. The reply states the total beside the " +
         "number returned, and a card a later change note supersedes is labelled with " +
-        "that change_key and date, never hidden (stale_only shows only those).",
+        "that change_key and date, never hidden (stale_only shows only those). A card " +
+        "with open disputes is labelled DISPUTED with their number, never hidden " +
+        "either (disputed_only shows only those).",
       inputSchema: listCardsInputSchema,
     },
     async (input): Promise<ToolResult> => {
       try {
         const page = await withTenant(db, orgId, (client) => listCards(client, input));
         return ok(formatCardPage(page));
+      } catch (error) {
+        return fail(describe(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "report_card_problem",
+    {
+      description:
+        "Say that a card is wrong. Use it when you read a card, tried what it says, and " +
+        "found otherwise. This records doubt; it does not edit the card, and the card " +
+        "stays readable, labelled DISPUTED with the number of open disputes. The project " +
+        "and the card_key must already exist: an unknown card_key is refused and the " +
+        "reply lists the keys that do exist.",
+      inputSchema: reportCardProblemInputSchema,
+    },
+    async (input): Promise<ToolResult> => {
+      try {
+        const result = await withTenant(db, orgId, (client) =>
+          reportCardProblem(client, orgId, input),
+        );
+        return ok(formatReport(result, input.project, input.card_key));
+      } catch (error) {
+        return fail(describe(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "resolve_dispute",
+    {
+      description:
+        "Close every open dispute on a card, once it was republished or the report " +
+        "turned out wrong. Closing keeps the rows as history, with who settled them, " +
+        "and the DISPUTED label goes away. It says plainly when nothing was open.",
+      inputSchema: resolveDisputeInputSchema,
+    },
+    async (input): Promise<ToolResult> => {
+      try {
+        const result = await withTenant(db, orgId, (client) =>
+          resolveDispute(client, input),
+        );
+        return ok(formatResolve(result, input.project, input.card_key, input.note));
       } catch (error) {
         return fail(describe(error));
       }

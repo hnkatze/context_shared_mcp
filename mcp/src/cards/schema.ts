@@ -81,6 +81,13 @@ export const listCardsInputSchema = z.object({
     .boolean()
     .default(false)
     .describe("Only cards a later change note says are out of date"),
+  disputed_only: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Only cards a reader has an open dispute against. Combined with stale_only, " +
+        "a card must be both",
+    ),
   limit: z
     .number()
     .int()

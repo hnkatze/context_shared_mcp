@@ -7,11 +7,26 @@ function section(title: string, lines: readonly string[]): readonly string[] {
 }
 
 /**
+ * A disputed card keeps its full body: a reader found something wrong, which is
+ * evidence of doubt and not a verdict. The label leads, like STALE, so a
+ * truncated read still carries it. Zero open disputes renders nothing.
+ */
+function disputedLabel(card: Card): readonly string[] {
+  if (card.openDisputes === 0) return [];
+  return [
+    `> **DISPUTED** � ${card.openDisputes} open dispute(s). A reader reported ` +
+      "this card as wrong and nobody has settled it. Treat it as unverified.",
+    "",
+  ];
+}
+
+/**
  * Rendered for a reading agent rather than a browser: the why comes before the
  * detail, so a truncated read still carries the part that cannot be inferred.
  */
 export function formatCard(card: Card): string {
   const lines: string[] = [
+    ...disputedLabel(card),
     `## ${card.summary}`,
     `\`${card.project}/${card.module}\` · key: \`${card.cardKey}\` · ${card.author} · updated ${card.updatedAt}`,
     "",

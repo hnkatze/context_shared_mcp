@@ -171,10 +171,11 @@ async function main(): Promise<void> {
   const tools = await client.listTools();
   const names = tools.tools.map((tool) => tool.name).sort();
   check(
-    "exposes the ten tools",
+    "exposes the twelve tools",
     names.join(",") ===
       "claim_work,list_cards,list_projects,publish_change,publish_context,recent_changes," +
-        "release_work,search_context,usage_guide,whats_being_worked_on",
+        "release_work,report_card_problem,resolve_dispute,search_context,usage_guide," +
+        "whats_being_worked_on",
     `got: ${names.join(",")}`,
   );
 
@@ -1069,6 +1070,273 @@ async function main(): Promise<void> {
     "list_projects reports a last-publish for a project with content",
     /`ledgerworks` — [^\n]*\(4 cards, 1 changes, last published \d{4}-\d{2}-\d{2}, /.test(lastSeen),
     lastSeen,
+  );
+
+  // ------------------------------------------- a dispute is doubt, not an edit
+
+  // Its own project, so the counts above cannot drift. Two cards: one gets
+  // disputed, the other proves a clean card is neither labelled nor listed.
+  const DISPUTED_SUMMARY = "Wumpusfern settlements close at midnight UTC";
+  for (const [key, summary] of [
+    ["wumpusfern-cutoff", DISPUTED_SUMMARY],
+    ["wumpusfern-clean", "Wumpusfern refunds post the same day"],
+  ] as const) {
+    await client.callTool({
+      name: "publish_context",
+      arguments: cardPayload({
+        project: "disputeworks",
+        module: "settlement",
+        card_key: key,
+        summary,
+        tags: ["disputable"],
+      }),
+    });
+  }
+
+  const reported = await client.callTool({
+    name: "report_card_problem",
+    arguments: {
+      project: "disputeworks",
+      card_key: "wumpusfern-cutoff",
+      reporter: "fe-dev",
+      what_wrong: "The cutoff is 23:00 UTC in production, not midnight",
+      evidence: "GET /v1/settlements/cutoff",
+    },
+  });
+  check(
+    "report_card_problem opens a dispute and returns the open count",
+    reported.isError !== true && textOf(reported).includes("1 open dispute"),
+    textOf(reported),
+  );
+
+  const listedDisputed = textOf(
+    await client.callTool({ name: "list_cards", arguments: { project: "disputeworks" } }),
+  );
+  // Labelled, not hidden, and only the disputed one: both cards are still listed.
+  check(
+    "list_cards labels the disputed card with its open count, and only that card",
+    listedDisputed.includes("# Cards (2)") &&
+      occurrences(listedDisputed, "DISPUTED") === 1 &&
+      listedDisputed.includes("1 open dispute") &&
+      listedDisputed.includes(DISPUTED_SUMMARY),
+    listedDisputed,
+  );
+
+  const searchedDisputed = textOf(
+    await client.callTool({
+      name: "search_context",
+      arguments: { project: "disputeworks", query: "Wumpusfern" },
+    }),
+  );
+  // S3 names both readings; list_cards alone would leave search showing the card as trusted.
+  check(
+    "search_context labels the same card as disputed, once, and still shows it",
+    searchedDisputed.includes("wumpusfern-cutoff") &&
+      searchedDisputed.includes("wumpusfern-clean") &&
+      occurrences(searchedDisputed, "DISPUTED") === 1,
+    searchedDisputed,
+  );
+
+  const onlyDisputed = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "disputeworks", disputed_only: true },
+    }),
+  );
+  check(
+    "disputed_only returns the disputed card and not the clean one",
+    onlyDisputed.includes("# Cards (1)") &&
+      onlyDisputed.includes("wumpusfern-cutoff") &&
+      !onlyDisputed.includes("wumpusfern-clean"),
+    onlyDisputed,
+  );
+
+  const second = await client.callTool({
+    name: "report_card_problem",
+    arguments: {
+      project: "disputeworks",
+      card_key: "wumpusfern-cutoff",
+      reporter: "qa-bot",
+      what_wrong: "A settlement at 23:30 UTC landed on the next day",
+    },
+  });
+  check(
+    "a second report raises the open count to two",
+    second.isError !== true && textOf(second).includes("2 open dispute"),
+    textOf(second),
+  );
+
+  const unknownKey = await client.callTool({
+    name: "report_card_problem",
+    arguments: {
+      project: "disputeworks",
+      card_key: "wumpusfern-typo",
+      reporter: "fe-dev",
+      what_wrong: "This key does not exist at all",
+    },
+  });
+  // The refusal must be actionable: it names the keys that do exist.
+  check(
+    "reporting on an unknown card_key is refused and names the keys that exist",
+    unknownKey.isError === true &&
+      textOf(unknownKey).includes("wumpusfern-typo") &&
+      textOf(unknownKey).includes("wumpusfern-cutoff") &&
+      textOf(unknownKey).includes("wumpusfern-clean"),
+    textOf(unknownKey),
+  );
+
+  const unknownProject = await client.callTool({
+    name: "report_card_problem",
+    arguments: {
+      project: "no-such-disputeworks",
+      card_key: "wumpusfern-cutoff",
+      reporter: "fe-dev",
+      what_wrong: "This project does not exist at all",
+    },
+  });
+  const projectsAfter = textOf(await client.callTool({ name: "list_projects", arguments: {} }));
+  check(
+    "reporting on an unknown project is refused and creates nothing",
+    unknownProject.isError === true && !projectsAfter.includes("no-such-disputeworks"),
+    textOf(unknownProject),
+  );
+
+  const resolved = await client.callTool({
+    name: "resolve_dispute",
+    arguments: {
+      project: "disputeworks",
+      card_key: "wumpusfern-cutoff",
+      resolved_by: "be-dev",
+      note: "card republished",
+    },
+  });
+  check(
+    "resolve_dispute closes every open dispute and reports how many",
+    resolved.isError !== true && textOf(resolved).includes("Closed 2 open dispute"),
+    textOf(resolved),
+  );
+
+  const afterResolve = textOf(
+    await client.callTool({ name: "list_cards", arguments: { project: "disputeworks" } }),
+  );
+  check(
+    "once resolved, the DISPUTED label disappears from list_cards",
+    afterResolve.includes("# Cards (2)") && !afterResolve.includes("DISPUTED"),
+    afterResolve,
+  );
+
+  const noneDisputed = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "disputeworks", disputed_only: true },
+    }),
+  );
+  check(
+    "disputed_only no longer returns a resolved card",
+    noneDisputed.includes("Nobody published") && !noneDisputed.includes("wumpusfern-cutoff"),
+    noneDisputed,
+  );
+
+  const again = await client.callTool({
+    name: "resolve_dispute",
+    arguments: {
+      project: "disputeworks",
+      card_key: "wumpusfern-cutoff",
+      resolved_by: "be-dev",
+    },
+  });
+  check(
+    "resolving again says there was nothing open",
+    again.isError !== true &&
+      textOf(again).includes("Nothing was open") &&
+      !textOf(again).includes("Closed"),
+    textOf(again),
+  );
+
+  // S6: neither the report nor the resolve may rewrite what somebody published.
+  const afterAll = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "disputeworks", card_key: "wumpusfern-cutoff" },
+    }),
+  );
+  check(
+    "the card's own summary and why-not-obvious are unchanged after report and resolve",
+    afterAll.includes(`## ${DISPUTED_SUMMARY}`) && afterAll.includes(WHY),
+    afterAll,
+  );
+
+  // S7: stale_only and disputed_only must AND, not OR. A mix-up between the two
+  // parameters would filter on the wrong column and still look plausible, so the
+  // setup builds a card that satisfies both and one that satisfies only stale.
+  const bothKey = "wumpusfern-both-marks";
+  await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "disputeworks",
+      module: "settlements",
+      card_key: bothKey,
+      summary: "Wumpusfern marks settle at the midday cut",
+    }),
+  });
+  await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "disputeworks",
+      module: "settlements",
+      card_key: "wumpusfern-stale-only",
+      summary: "Wumpusfern card nobody ever doubted",
+    }),
+  });
+  await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      project: "disputeworks",
+      module: "settlements",
+      change_key: "wumpusfern-cut-moved",
+      title: "The Wumpusfern cut moved to midday",
+      supersedes_cards: [bothKey, "wumpusfern-stale-only"],
+    }),
+  });
+  await client.callTool({
+    name: "report_card_problem",
+    arguments: {
+      project: "disputeworks",
+      card_key: bothKey,
+      reporter: "fe-dev",
+      what_wrong: "Midday only applies to new marks, not to settled ones",
+    },
+  });
+
+  const bothFilters = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: {
+        project: "disputeworks",
+        stale_only: true,
+        disputed_only: true,
+      },
+    }),
+  );
+  check(
+    "stale_only and disputed_only both have to hold",
+    bothFilters.includes(bothKey) &&
+      !bothFilters.includes("wumpusfern-stale-only"),
+    bothFilters,
+  );
+
+  // The same two cards, one filter: the stale one that was never doubted must
+  // still be listed, or the previous check would pass for the wrong reason.
+  const staleOnly = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "disputeworks", stale_only: true },
+    }),
+  );
+  check(
+    "stale_only alone still lists the card nobody disputed",
+    staleOnly.includes("wumpusfern-stale-only") && staleOnly.includes(bothKey),
+    staleOnly,
   );
 
   await rival.close();

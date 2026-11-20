@@ -25,6 +25,8 @@ export type Card = {
   readonly tags: readonly string[];
   readonly author: string;
   readonly updatedAt: string;
+  /** Disputes nobody has resolved yet; zero renders nothing. */
+  readonly openDisputes: number;
 };
 
 export type PublishResult = {
@@ -136,6 +138,7 @@ type CardRow = {
   tags: readonly string[];
   author: string;
   updated_at: Date;
+  open_disputes: number;
 };
 
 async function runSearch(
@@ -147,9 +150,14 @@ async function runSearch(
   const result = await client.query<CardRow>(
     `select c.card_key, p.slug as project, c.module, c.summary, c.why_not_obvious,
             c.decisions, c.gotchas, c.consumer_notes, c.source_refs, c.tags,
-            c.author, c.updated_at
+            c.author, c.updated_at, q.open_disputes
        from cards c
        join projects p on p.id = c.project_id
+       left join lateral (select count(*)::int as open_disputes
+                            from card_disputes d
+                           where d.project_id = c.project_id
+                             and d.card_key = c.card_key
+                             and d.resolved_at is null) q on true
       where ($1::text is null or p.slug = $1)
         and ($2::text is null or c.module = $2)
         and ($3::text[] is null or c.tags && $3)
@@ -184,6 +192,7 @@ async function runSearch(
     tags: row.tags,
     author: row.author,
     updatedAt: row.updated_at.toISOString(),
+    openDisputes: row.open_disputes,
   }));
 }
 
@@ -235,7 +244,7 @@ export async function listCards(
     `select c.card_key, p.slug as project, c.module, c.summary, c.why_not_obvious,
             c.decisions, c.gotchas, c.consumer_notes, c.source_refs, c.tags,
             c.author, c.updated_at,
-            s.change_key as stale_by, s.occurred_at as stale_at,
+            q.open_disputes, s.change_key as stale_by, s.occurred_at as stale_at,
             count(*) over () as total
        from cards c
        join projects p on p.id = c.project_id
@@ -245,19 +254,26 @@ export async function listCards(
                              and c.card_key = any(n.supersedes_cards)
                            order by n.occurred_at desc
                            limit 1) s on true
+       left join lateral (select count(*)::int as open_disputes
+                            from card_disputes d
+                           where d.project_id = c.project_id
+                             and d.card_key = c.card_key
+                             and d.resolved_at is null) q on true
       where ($1::text is null or p.slug = $1)
         and ($2::text is null or c.module = $2)
         and ($3::text[] is null or c.tags && $3)
         and ($4::text is null or c.card_key = $4)
         and ($5::bool = false or s.change_key is not null)
+        and ($6::bool = false or q.open_disputes > 0)
       order by p.slug, c.module, c.card_key
-      limit $6`,
+      limit $7`,
     [
       input.project ?? null,
       input.module ?? null,
       input.tags ?? null,
       input.card_key ?? null,
       input.stale_only,
+      input.disputed_only,
       input.limit,
     ],
   );
@@ -278,6 +294,7 @@ export async function listCards(
       tags: row.tags,
       author: row.author,
       updatedAt: row.updated_at.toISOString(),
+      openDisputes: row.open_disputes,
       staleBy: row.stale_by,
       staleAt: row.stale_at === null ? null : row.stale_at.toISOString(),
     })),
