@@ -122,6 +122,29 @@ first is exactly the history loss change notes exist to prevent.
 `occurred_at` is when the change landed, not when somebody got around to
 writing it down — the feed orders by it, and correcting a note never moves it.
 
+## Reading the board, not guessing at it
+
+`search_context` is full text: it answers "where does this word appear", which is
+the wrong tool for "show me everything about checkout". `list_cards` is the
+deterministic read. Filters `project`, `module`, `tags`, `card_key` and
+`stale_only`, ordered `project, module, card_key` so the same query always gives
+the same page, and it reports how many matched next to how many it returned:
+
+```
+# Cards (3 of 12 shown — raise limit or narrow the filters)
+```
+
+A card that a change note already superseded comes back **labelled**, never
+hidden: `supersedes_cards` is the only place that says a card died, so the board
+reports it instead of quietly leaving a lie in the results.
+
+And when a search matches nothing, the board says what it searched: how many
+cards and change notes live in that scope and when the last one was published. An
+empty scope and a query that missed are different sentences on purpose — the first
+means nobody has documented this yet, the second means try again.
+`list_projects` carries the same signal per project: `(4 cards, 2 changes, last
+published 2026-11-02, 3 weeks ago)`.
+
 ## Publishing over somebody else
 
 Republishing a key overwrites it. That is the feature — a card is rewritten in
@@ -188,6 +211,7 @@ can be handed the conventions without being handed this README.
 |---|---|
 | `list_projects` | what exists, and how many cards and changes each project holds |
 | `search_context` | the board, both kinds, asked in plain prose |
+| `list_cards` | every card that matches, deterministically, with stale ones labelled |
 | `recent_changes` | the feed, newest first, by `project` / `module` / `since` |
 | `publish_context` | a durable fact the code and the spec do not state |
 | `publish_change` | what you shipped, and what consumers must do and must not do |

@@ -28,6 +28,20 @@ someone else's deploy, or picking up a module a teammate has been in — call
 \`recent_changes\` instead. It is the feed: newest first, filterable by
 \`project\`, \`module\` and \`since\`.
 
+## When a search comes back empty
+
+An empty \`search_context\` tells you about the board, not about your query alone:
+it reports how many cards and change notes exist in the scope you searched and
+when the last one was published. Read that sentence before concluding anything.
+"Nobody has published here yet" and "nothing matched your words" lead to
+different next moves, and only one of them means you are on your own.
+
+To read rather than search, use \`list_cards\`: \`project\`, \`module\`, \`tags\`,
+\`card_key\` and \`stale_only\`, ordered so the same query always gives the same
+page. It reports how many matched next to how many it returned, so a clipped page
+is visible. A card already superseded by a change note comes back labelled with
+that change — read the label before trusting the card.
+
 ## Before you start editing
 
 Call \`whats_being_worked_on\`, then \`claim_work\` on the subject you are about
@@ -156,6 +170,14 @@ sweeps both kinds. Leave \`project\` unset to sweep the organization.
 
 When you know something moved but not what to search for — after a deploy, or
 picking up a module a teammate has been in — call \`recent_changes\`.
+
+## Read, do not guess
+
+\`list_cards\` is the deterministic read: \`project\`, \`module\`, \`tags\`,
+\`card_key\`, \`stale_only\`, with the total next to the returned count. A card
+labelled superseded has been killed by a change note — read the change, not the
+card. An empty \`search_context\` reports what the scope holds and when it was last
+published, so "empty board" and "your words missed" are different answers.
 
 ## Claim before you edit
 
