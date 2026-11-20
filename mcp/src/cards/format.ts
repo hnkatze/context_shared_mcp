@@ -1,3 +1,4 @@
+import type { CardPage } from "./repository.js";
 import type { Card } from "./repository.js";
 
 function section(title: string, lines: readonly string[]): readonly string[] {
@@ -30,4 +31,31 @@ export function formatCard(card: Card): string {
   ];
   if (card.tags.length > 0) lines.push(`tags: ${card.tags.join(", ")}`);
   return lines.join("\n").trimEnd();
+}
+
+const EMPTY_LIST =
+  "Nobody published any card matching those filters. This is an empty board for " +
+  "that scope, not a failed search: nothing here has been written down yet.";
+
+/**
+ * A stale card keeps its full body: it is labelled above the card rather than
+ * dropped, because what used to be true is still evidence. The label leads so a
+ * truncated read still carries the warning.
+ */
+export function formatCardPage(page: CardPage): string {
+  if (page.cards.length === 0) return EMPTY_LIST;
+
+  const shown =
+    page.total > page.cards.length
+      ? `${page.cards.length} of ${page.total} shown — raise limit or add filters for the rest`
+      : `${page.cards.length}`;
+  const blocks = page.cards.map((card) => {
+    const body = formatCard(card);
+    if (card.staleBy === null || card.staleAt === null) return body;
+    return (
+      `> **STALE** — superseded by change \`${card.staleBy}\` on ` +
+      `${card.staleAt.slice(0, 10)}. Read that change before trusting this card.\n\n${body}`
+    );
+  });
+  return `# Cards (${shown})\n\n${blocks.join("\n\n---\n\n")}`;
 }

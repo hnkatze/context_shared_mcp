@@ -171,9 +171,9 @@ async function main(): Promise<void> {
   const tools = await client.listTools();
   const names = tools.tools.map((tool) => tool.name).sort();
   check(
-    "exposes the nine tools",
+    "exposes the ten tools",
     names.join(",") ===
-      "claim_work,list_projects,publish_change,publish_context,recent_changes," +
+      "claim_work,list_cards,list_projects,publish_change,publish_context,recent_changes," +
         "release_work,search_context,usage_guide,whats_being_worked_on",
     `got: ${names.join(",")}`,
   );
@@ -334,9 +334,11 @@ async function main(): Promise<void> {
   const empty = textOf(
     await client.callTool({ name: "search_context", arguments: { query: "nonexistentterm" } }),
   );
+  // The old bare "Nothing on the board matched" is gone by design: the board has
+  // a card here, so the reply must say the query missed rather than the board being empty.
   check(
     "empty search explains itself",
-    empty.includes("Nothing on the board matched"),
+    empty.includes("matched none of them") && !empty.includes("Nothing on the board matched"),
     empty,
   );
 
@@ -586,7 +588,7 @@ async function main(): Promise<void> {
   const counted = textOf(await client.callTool({ name: "list_projects", arguments: {} }));
   check(
     "list_projects counts changes beside cards",
-    /`checkout` — Checkout \(\d+ cards, 2 changes\)/.test(counted),
+    /`checkout` — Checkout \(\d+ cards, 2 changes[,)]/.test(counted),
     counted,
   );
 
@@ -871,6 +873,202 @@ async function main(): Promise<void> {
       changeSearch.includes("first correction") &&
       !changeSearch.includes("stale correction"),
     textOf(staleChange) + "\n" + changeSearch,
+  );
+
+  // ------------------------------------------------------ reading the board by sweep
+
+  // A dedicated project, so the counts below are exact and cannot drift when an
+  // earlier section publishes something into checkout.
+  for (const [key, mod] of [
+    ["ledger-alpha-rule", "ledger"],
+    ["ledger-beta-rule", "ledger"],
+    ["ledger-gamma-rule", "ledger"],
+    ["ledger-omega-rule", "vault"],
+  ] as const) {
+    await client.callTool({
+      name: "publish_context",
+      arguments: cardPayload({
+        project: "ledgerworks",
+        module: mod,
+        card_key: key,
+        summary: `Quibblesnap ${key}`,
+        tags: ["sweepable"],
+      }),
+    });
+  }
+
+  const sweep = textOf(
+    await client.callTool({ name: "list_cards", arguments: { project: "ledgerworks" } }),
+  );
+  // Deterministic order is project, module, card_key: ledger before vault, alpha before beta.
+  check(
+    "list_cards sweeps a project, all of it, in key order",
+    sweep.includes("# Cards (4)") &&
+      sweep.indexOf("ledger-alpha-rule") < sweep.indexOf("ledger-beta-rule") &&
+      sweep.indexOf("ledger-gamma-rule") < sweep.indexOf("ledger-omega-rule"),
+    sweep,
+  );
+
+  const byModule = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "ledgerworks", module: "vault" },
+    }),
+  );
+  check(
+    "list_cards narrows to a module",
+    byModule.includes("ledger-omega-rule") && !byModule.includes("ledger-alpha-rule"),
+    byModule,
+  );
+
+  const single = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "ledgerworks", card_key: "ledger-gamma-rule" },
+    }),
+  );
+  // Exactly one card: the header count and a single key line, nothing from its neighbours.
+  check(
+    "the card_key filter fetches exactly one card",
+    single.includes("# Cards (1)") &&
+      occurrences(single, "key: `") === 1 &&
+      single.includes("ledger-gamma-rule"),
+    single,
+  );
+
+  const clipped = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "ledgerworks", limit: 3 },
+    }),
+  );
+  // A clipped page must say so; otherwise a reader takes 3 cards for the whole module.
+  check(
+    "list_cards reports the total beside the returned count when the limit clips",
+    clipped.includes("3 of 4 shown") && occurrences(clipped, "key: `") === 3,
+    clipped,
+  );
+
+  const fresh = textOf(
+    await client.callTool({ name: "list_cards", arguments: { project: "ledgerworks" } }),
+  );
+  check("a card nobody superseded carries no stale label", !fresh.includes("STALE"), fresh);
+
+  const superseding = await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      project: "ledgerworks",
+      module: "ledger",
+      change_key: "ledger-beta-rewrite",
+      title: "Quibblesnap beta rule replaced",
+      supersedes_cards: ["ledger-beta-rule"],
+    }),
+  });
+  check("the superseding change publishes", superseding.isError !== true, textOf(superseding));
+
+  const labelled = textOf(
+    await client.callTool({ name: "list_cards", arguments: { project: "ledgerworks" } }),
+  );
+  // Labelled, not hidden: all four are still there, and only beta names its replacement.
+  check(
+    "a superseded card is labelled with the change_key that replaced it, not hidden",
+    labelled.includes("# Cards (4)") &&
+      labelled.includes("superseded by change `ledger-beta-rewrite`") &&
+      occurrences(labelled, "STALE") === 1,
+    labelled,
+  );
+
+  const onlyStale = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "ledgerworks", stale_only: true },
+    }),
+  );
+  check(
+    "stale_only returns only the labelled cards",
+    onlyStale.includes("# Cards (1)") &&
+      onlyStale.includes("ledger-beta-rule") &&
+      !onlyStale.includes("ledger-alpha-rule"),
+    onlyStale,
+  );
+
+  const nobody = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "ledgerworks", module: "no-such-module" },
+    }),
+  );
+  check(
+    "list_cards on an unwritten scope says nobody published anything",
+    nobody.includes("Nobody published") && !nobody.includes("# Cards"),
+    nobody,
+  );
+
+  // ------------------------------------------- an empty answer says what it is empty of
+
+  const missed = textOf(
+    await client.callTool({
+      name: "search_context",
+      arguments: { project: "ledgerworks", query: "zxqvnotaword" },
+    }),
+  );
+  // Scope has 4 cards and 1 change: the reply must give the counts and blame the query, not the board.
+  check(
+    "a missed query states what the scope holds",
+    missed.includes("4 cards") &&
+      missed.includes("1 change notes") &&
+      missed.includes("matched none of them") &&
+      missed.includes("list_cards") &&
+      !missed.includes("Nothing on the board matched"),
+    missed,
+  );
+
+  const missedInModule = textOf(
+    await client.callTool({
+      name: "search_context",
+      arguments: { project: "ledgerworks", module: "vault", query: "zxqvnotaword" },
+    }),
+  );
+  // The module is part of the scope: vault holds one card and no changes, not the project's totals.
+  check(
+    "coverage honours the module the caller searched",
+    missedInModule.includes("1 cards") && missedInModule.includes("0 change notes"),
+    missedInModule,
+  );
+
+  const voidScope = textOf(
+    await client.callTool({
+      name: "search_context",
+      arguments: { project: "ledgerworks", module: "no-such-module", query: "zxqvnotaword" },
+    }),
+  );
+  check(
+    "an empty scope says it is an empty board, not a missing match",
+    voidScope.includes("Nobody has published anything") &&
+      voidScope.includes("empty board") &&
+      !voidScope.includes("matched none of them"),
+    voidScope,
+  );
+
+  const successful = textOf(
+    await client.callTool({
+      name: "search_context",
+      arguments: { project: "ledgerworks", query: "Quibblesnap" },
+    }),
+  );
+  check(
+    "a successful search carries no coverage footer",
+    successful.includes("ledger-alpha-rule") && !successful.includes("holds 4 cards"),
+    successful,
+  );
+
+  const lastSeen = textOf(await client.callTool({ name: "list_projects", arguments: {} }));
+  // Ledgerworks was written to a moment ago, so it must show a last-publish; the count-distinct
+  // numbers beside it must also stay exact (4 cards, 1 change), not multiplied by the join.
+  check(
+    "list_projects reports a last-publish for a project with content",
+    /`ledgerworks` — [^\n]*\(4 cards, 1 changes, last published \d{4}-\d{2}-\d{2}, /.test(lastSeen),
+    lastSeen,
   );
 
   await rival.close();

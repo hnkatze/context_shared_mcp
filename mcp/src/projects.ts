@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { relativeAge } from "./coverage.js";
 import { isConfusable, toSlug } from "./slug.js";
 
 export type Project = {
@@ -6,6 +7,8 @@ export type Project = {
   readonly name: string;
   readonly cardCount: number;
   readonly changeCount: number;
+  /** Latest card update or change note; null for a project nobody wrote to. */
+  readonly lastPublishedAt: string | null;
 };
 
 export type ResolvedProject = {
@@ -49,10 +52,12 @@ export async function listProjects(client: PoolClient): Promise<readonly Project
     name: string;
     card_count: string;
     change_count: string;
+    last_published_at: Date | null;
   }>(
     `select p.slug, p.name,
             count(distinct c.id)::text as card_count,
-            count(distinct n.id)::text as change_count
+            count(distinct n.id)::text as change_count,
+            greatest(max(c.updated_at), max(n.occurred_at)) as last_published_at
        from projects p
        left join cards c        on c.project_id = p.id
        left join change_notes n on n.project_id = p.id
@@ -64,6 +69,8 @@ export async function listProjects(client: PoolClient): Promise<readonly Project
     name: row.name,
     cardCount: Number(row.card_count),
     changeCount: Number(row.change_count),
+    lastPublishedAt:
+      row.last_published_at === null ? null : row.last_published_at.toISOString(),
   }));
 }
 
@@ -113,7 +120,10 @@ export function formatProjects(projects: readonly Project[]): string {
   return projects
     .map(
       (p) =>
-        `- \`${p.slug}\` — ${p.name} (${p.cardCount} cards, ${p.changeCount} changes)`,
+        `- \`${p.slug}\` — ${p.name} (${p.cardCount} cards, ${p.changeCount} changes, ` +
+        (p.lastPublishedAt === null
+          ? "nothing published yet)"
+          : `last published ${p.lastPublishedAt.slice(0, 10)}, ${relativeAge(p.lastPublishedAt)})`),
     )
     .join("\n");
 }

@@ -28,18 +28,20 @@ export const searchInputSchema = z.object({
 
 export type SearchInput = z.infer<typeof searchInputSchema>;
 
-const NOTHING_MATCHED =
-  "Nothing on the board matched. Try a broader query, or list_projects to see what exists.";
-
 /**
  * Changes lead. When a card and a change note disagree, the change is the more
  * recent account by construction, and a reader who stops after the first entry
  * should stop on that one rather than on the fact it just invalidated.
+ *
+ * @returns null when nothing matched. Deliberately not a sentence: only the
+ * caller knows how much the scope holds, so only the caller can tell an empty
+ * board from a query that missed. A formatter that guessed would be the exact
+ * lie this board exists to avoid.
  */
 export function formatResults(
   cards: readonly Card[],
   changes: readonly ChangeNote[],
-): string {
+): string | null {
   const blocks: string[] = [];
 
   if (changes.length > 0) {
@@ -52,5 +54,5 @@ export function formatResults(
     blocks.push(`# Cards (${cards.length})`, cards.map(formatCard).join("\n\n---\n\n"));
   }
 
-  return blocks.length === 0 ? NOTHING_MATCHED : blocks.join("\n\n");
+  return blocks.length === 0 ? null : blocks.join("\n\n");
 }

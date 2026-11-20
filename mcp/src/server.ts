@@ -1,8 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
-import { publishCard, searchCards } from "./cards/repository.js";
-import { publishInputSchema } from "./cards/schema.js";
+import { formatCardPage } from "./cards/format.js";
+import { listCards, publishCard, searchCards } from "./cards/repository.js";
+import { listCardsInputSchema, publishInputSchema } from "./cards/schema.js";
 import { formatChanges } from "./changes/format.js";
 import { publishChange, recentChanges, searchChanges } from "./changes/repository.js";
 import { publishChangeInputSchema, recentChangesInputSchema } from "./changes/schema.js";
@@ -17,6 +18,7 @@ import {
   claimWorkInputSchema,
   releaseWorkInputSchema,
 } from "./claims/schema.js";
+import { formatCoverage, scopeCoverage } from "./coverage.js";
 import type { Db } from "./db/pool.js";
 import { withTenant } from "./db/pool.js";
 import { SKILL_DOC, USAGE_GUIDE } from "./guide.js";
@@ -58,7 +60,7 @@ function describePublishError(error: unknown): string {
  * first caller's tenant to everyone after them.
  */
 export function createContextServer(db: Db, orgId: string): McpServer {
-  const server = new McpServer({ name: "context-shared", version: "0.4.0" });
+  const server = new McpServer({ name: "context-shared", version: "0.5.0" });
 
   server.registerTool(
     "list_projects",
@@ -159,7 +161,38 @@ export function createContextServer(db: Db, orgId: string): McpServer {
           cards: input.kind === "change" ? [] : await searchCards(client, input),
           changes: input.kind === "card" ? [] : await searchChanges(client, input),
         }));
-        return ok(formatResults(results.cards, results.changes));
+        // One place decides what an empty search says. formatResults returns null
+        // rather than a sentence, because only this handler can tell an empty
+        // board from a query that missed — and the old sentence claimed the former.
+        const rendered = formatResults(results.cards, results.changes);
+        if (rendered !== null) return ok(rendered);
+        const scope = { project: input.project, module: input.module };
+        const coverage = await withTenant(db, orgId, (client) =>
+          scopeCoverage(client, scope),
+        );
+        return ok(formatCoverage(scope, coverage));
+      } catch (error) {
+        return fail(describe(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "list_cards",
+    {
+      description:
+        "List context cards deterministically, ordered project, module, card_key, so " +
+        "the same filters always give the same page. Use it when you want everything " +
+        "about a module rather than a guess at a query. All filters are optional; " +
+        "omitting them sweeps the organization. The reply states the total beside the " +
+        "number returned, and a card a later change note supersedes is labelled with " +
+        "that change_key and date, never hidden (stale_only shows only those).",
+      inputSchema: listCardsInputSchema,
+    },
+    async (input): Promise<ToolResult> => {
+      try {
+        const page = await withTenant(db, orgId, (client) => listCards(client, input));
+        return ok(formatCardPage(page));
       } catch (error) {
         return fail(describe(error));
       }

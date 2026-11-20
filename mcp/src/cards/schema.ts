@@ -60,3 +60,34 @@ export const publishInputSchema = z.object({
 });
 
 export type PublishInput = z.infer<typeof publishInputSchema>;
+
+export const listCardsInputSchema = z.object({
+  project: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Only this project; omit to sweep every project in the organization"),
+  module: z.string().min(1).optional().describe("Only this module, e.g. checkout"),
+  tags: z
+    .array(z.string().min(1))
+    .optional()
+    .describe("Matches a card carrying any of these"),
+  card_key: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Fetch exactly this card, by the key it was published under"),
+  stale_only: z
+    .boolean()
+    .default(false)
+    .describe("Only cards a later change note says are out of date"),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .default(20)
+    .describe("Page size; the reply always states the total next to what it returned"),
+});
+
+export type ListCardsInput = z.infer<typeof listCardsInputSchema>;

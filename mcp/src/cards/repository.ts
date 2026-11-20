@@ -4,7 +4,7 @@ import { looseQuery } from "../fts.js";
 import { resolveProject } from "../projects.js";
 import type { SourceRef } from "../refs.js";
 import type { SearchInput } from "../search.js";
-import type { PublishInput } from "./schema.js";
+import type { ListCardsInput, PublishInput } from "./schema.js";
 
 export type Decision = {
   readonly choice: string;
@@ -197,4 +197,89 @@ export async function searchCards(
   const loose = looseQuery(input.query);
   if (loose === null) return strict;
   return runSearch(client, input, loose, true);
+}
+
+/**
+ * Staleness is a property of a listing, not of a card: it is derived from change
+ * notes at read time, so it lives on this type and the plain `Card` stays what
+ * search returns.
+ */
+export type ListedCard = Card & {
+  readonly staleBy: string | null;
+  readonly staleAt: string | null;
+};
+
+export type CardPage = {
+  readonly cards: readonly ListedCard[];
+  /** Matches before the limit was applied. */
+  readonly total: number;
+};
+
+type ListedRow = CardRow & {
+  stale_by: string | null;
+  stale_at: Date | null;
+  total: string;
+};
+
+/**
+ * No text query, so the order can be total: project, module, key. The same
+ * filters therefore always return the same page. The lateral join picks the
+ * newest change note that supersedes the card, so a card replaced twice names
+ * the most recent replacement and never multiplies rows.
+ */
+export async function listCards(
+  client: PoolClient,
+  input: ListCardsInput,
+): Promise<CardPage> {
+  const result = await client.query<ListedRow>(
+    `select c.card_key, p.slug as project, c.module, c.summary, c.why_not_obvious,
+            c.decisions, c.gotchas, c.consumer_notes, c.source_refs, c.tags,
+            c.author, c.updated_at,
+            s.change_key as stale_by, s.occurred_at as stale_at,
+            count(*) over () as total
+       from cards c
+       join projects p on p.id = c.project_id
+       left join lateral (select n.change_key, n.occurred_at
+                            from change_notes n
+                           where n.project_id = c.project_id
+                             and c.card_key = any(n.supersedes_cards)
+                           order by n.occurred_at desc
+                           limit 1) s on true
+      where ($1::text is null or p.slug = $1)
+        and ($2::text is null or c.module = $2)
+        and ($3::text[] is null or c.tags && $3)
+        and ($4::text is null or c.card_key = $4)
+        and ($5::bool = false or s.change_key is not null)
+      order by p.slug, c.module, c.card_key
+      limit $6`,
+    [
+      input.project ?? null,
+      input.module ?? null,
+      input.tags ?? null,
+      input.card_key ?? null,
+      input.stale_only,
+      input.limit,
+    ],
+  );
+
+  const first = result.rows[0];
+  return {
+    total: first === undefined ? 0 : Number(first.total),
+    cards: result.rows.map((row) => ({
+      cardKey: row.card_key,
+      project: row.project,
+      module: row.module,
+      summary: row.summary,
+      whyNotObvious: row.why_not_obvious,
+      decisions: row.decisions,
+      gotchas: row.gotchas,
+      consumerNotes: row.consumer_notes,
+      sourceRefs: row.source_refs,
+      tags: row.tags,
+      author: row.author,
+      updatedAt: row.updated_at.toISOString(),
+      staleBy: row.stale_by,
+      staleAt: row.stale_at === null ? null : row.stale_at.toISOString(),
+    })),
+  };
 }
