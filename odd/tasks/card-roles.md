@@ -40,8 +40,8 @@ is the regression guard.
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1, S2, S3, S7 | inline (migration 0007 + its SQL test) | `579b27d` |
-| T2 | S3, S4, S6 | inline (tool schemas, card repository, e2e) | — |
+| T1 | S1, S2, S3, S7 | inline (migration 0007 + its SQL test) | `0fc8c9b` |
+| T2 | S3, S4, S6 | inline (tool schemas, card repository, e2e) | `1fa0407` |
 | T3 | S2, S3 | inline (panel: display + filter) | — |
 
 ## Log
@@ -57,3 +57,18 @@ exactly why the array matters.
 **L6** boundary: "reglas de negocio y casos de uso" as **card kinds** is not this feature. Today
 `decisions` holds the rule, `consumer_notes` the use case and `why_not_obvious` the reason; making
 them first-class types is a new tool and a change to the quality gate, and it gets its own document.
+
+**L7** shipped T1 and T2. `ROLES` is one exported list feeding both the tool schema and (by mirror)
+the SQL check, so the two places that must agree are one edit away from each other.
+
+**L8** the first sabotage I ran was worthless and worth recording: deleting the filter line left
+`input.roles` in the parameter array, so the query broke on arity and the suite went red for the
+wrong reason — a red that proves nothing. The second neutralised only the predicate
+(`and ($n::text[] is null or true)`), keeping arity intact, and failed exactly
+"search_context answers the same roles filter as list_cards", nothing else. **A failing suite is not
+evidence until the failure is the one you meant.**
+
+**L9** e2e uses its own project (`rolodex`) rather than reusing `ledgerworks`: that section asserts
+exact counts, and a new card in it would have turned a roles test into a count test. The project
+name also had to be distant from every existing slug, because the near-duplicate guard refuses a
+name too close to one already on the board.

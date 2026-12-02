@@ -66,7 +66,7 @@ and slug prefix (`1212…`/`1313…`), and both `scripts/db-test.sh` and `npm te
 | ID | Specs | Route | Commit |
 |---|---|---|---|
 | T1 | S1-S5, S11, S12 | inline (migration 0006 + its SQL test) | `17f6573` |
-| T2 | S6, S8 | inline or worker (mcp: pool, http, server) | — |
+| T2 | S6, S8 | inline (mcp: pool, http, server, oauth) | `255edea` |
 | T3 | S9 | inline (`create_project`) | — |
 | T4 | S4, S5, S8 | inline (README + usage guide) | — |
 
@@ -153,6 +153,8 @@ What that settled:
   rather than a per-project table. Tracked as its own feature (`card-roles`), not here.
 - **A space for requests and questions** is new behaviour, not a dimension: it gets its own feature
   document and its own decisions (who answers, whether it expires, whether the other side sees it).
+
+**L11** the OAuth path carries the same scope: `app.oauth_access_scope` reads the key the token was minted from and answers with its projects and role, so a token is never wider than its key. Without it, a project-scoped key would have authorized an org-wide connector — the one place where two paths into the same board could disagree.
 
 **L10** the read/write role is now enforced in the database, not only in the server: every write
 check adds `app.current_key_role() is distinct from 'read'`, so a read key cannot write even if a
