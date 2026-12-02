@@ -283,6 +283,52 @@ begin
 end
 $$;
 
+-- ---------------------------------------------------------------- the same scope through oauth
+--
+-- An OAuth access token is minted from an api key, so it carries that key's scope
+-- and nothing wider. app.oauth_resolve_access answers the org alone, which was the
+-- whole question when a key had no other dimension; this one answers the same
+-- question with the projects and the role, read off the key the token came from.
+--
+-- It replaces, not widens: the expiry and revocation conditions are the same two
+-- the other path enforces.
+
+create or replace function app.oauth_access_scope(p_access_hash text, p_resource text)
+returns table (org_id uuid, project_ids uuid[], role text)
+language plpgsql
+volatile
+security definer
+set search_path = app, public, pg_temp
+as $$
+declare
+  found_token record;
+  ids         uuid[];
+begin
+  update app.oauth_tokens t
+     set last_used_at = now()
+    from api_keys k
+   where t.access_hash = p_access_hash
+     and t.resource = p_resource
+     and t.revoked_at is null
+     and t.access_expires_at > now()
+     and k.id = t.api_key_id
+     and k.revoked_at is null
+     and (k.expires_at is null or k.expires_at > now())
+  returning t.org_id, k.id, k.role into found_token;
+
+  if not found then
+    return;
+  end if;
+
+  select array_agg(kp.project_id order by kp.project_id)
+    into ids
+    from api_key_projects kp
+   where kp.api_key_id = found_token.id;
+
+  return query select found_token.org_id, ids, found_token.role;
+end
+$$;
+
 -- Rotating the shared password is the super admin's job and must not need SQL.
 create or replace function app.set_org_password(p_org_id uuid, p_password_hash text)
 returns boolean

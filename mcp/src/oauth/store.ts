@@ -182,6 +182,29 @@ export async function resolveAccess(
   return result.rows[0]?.org_id ?? null;
 }
 
+/**
+ * The same lookup, carrying the scope of the key the token was minted from: the
+ * org, the projects and the role. A token is never wider than its key, and revoking
+ * the key ends the token — both conditions live in the database function.
+ */
+export async function resolveAccessScope(
+  db: Db,
+  accessHash: string,
+  resource: string,
+): Promise<{ orgId: string; projectIds: string[] | null; role: string } | null> {
+  const result = await db.query<{
+    org_id: string;
+    project_ids: string[] | null;
+    role: string;
+  }>("select org_id, project_ids, role from app.oauth_access_scope($1, $2)", [
+    accessHash,
+    resource,
+  ]);
+  const row = result.rows[0];
+  if (row === undefined) return null;
+  return { orgId: row.org_id, projectIds: row.project_ids, role: row.role };
+}
+
 export async function rotateRefresh(
   db: Db,
   input: RotateRefreshInput,

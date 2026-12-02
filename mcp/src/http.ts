@@ -4,11 +4,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 
-import { createPool, resolveOrgId } from "./db/pool.js";
+import { createPool, resolveKeyScope } from "./db/pool.js";
+import type { KeyScope } from "./db/pool.js";
 import { buildOauthConfig, challengeHeader } from "./oauth/metadata.js";
 import { hashSecret } from "./oauth/crypto.js";
 import { handleOauthRoute, isAccessToken } from "./oauth/routes.js";
-import { resolveAccess } from "./oauth/store.js";
+import { resolveAccessScope } from "./oauth/store.js";
 import { createContextServer } from "./server.js";
 
 function requireEnv(name: string): string {
@@ -61,13 +62,20 @@ function hasMethod(
 }
 
 /**
- * An OAuth token is audience-bound and expires; a raw API key is neither, and
- * is kept because Claude Code can send one and the connector UI cannot.
+ * An OAuth token is audience-bound and expires; a raw API key is neither, and is
+ * kept because Claude Code can send one and the connector UI cannot. Both answer
+ * with the whole scope: an OAuth token is never wider than the key it came from.
  */
-async function orgForToken(token: string): Promise<string | null> {
-  return isAccessToken(token)
-    ? resolveAccess(db, hashSecret(token), oauth.resource)
-    : resolveOrgId(db, token);
+async function scopeForToken(token: string): Promise<KeyScope | null> {
+  if (!isAccessToken(token)) return resolveKeyScope(db, token);
+
+  const scope = await resolveAccessScope(db, hashSecret(token), oauth.resource);
+  if (scope === null) return null;
+  return {
+    orgId: scope.orgId,
+    projectIds: scope.projectIds,
+    role: scope.role === "read" ? "read" : "write",
+  };
 }
 
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -95,8 +103,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
 
-  const orgId = await orgForToken(token);
-  if (orgId === null) {
+  const scope = await scopeForToken(token);
+  if (scope === null) {
     respond(res, 401, { error: "invalid or revoked credential" });
     return;
   }
@@ -106,7 +114,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
 
-  const handler = createMcpHandler(() => createContextServer(db, orgId));
+  const handler = createMcpHandler(() => createContextServer(db, scope));
   await toNodeHandler(handler)(req, res);
 }
 

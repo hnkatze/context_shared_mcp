@@ -25,7 +25,7 @@ import {
   resolveDisputeInputSchema,
 } from "./disputes/schema.js";
 import { scopeCoverage } from "./coverage.js";
-import type { Db } from "./db/pool.js";
+import type { Db, KeyScope } from "./db/pool.js";
 import { withTenant } from "./db/pool.js";
 import { SKILL_DOC, USAGE_GUIDE } from "./guide.js";
 import {
@@ -77,12 +77,38 @@ function describePublishError(error: unknown): string {
 }
 
 /**
- * The org is bound at construction, never read from shared state. Over HTTP one
- * instance serves exactly one caller's request, so a cached org would hand the
- * first caller's tenant to everyone after them.
+ * The scope is bound at construction, never read from shared state. Over HTTP one
+ * instance serves exactly one caller's request, so a cached tenant would hand the
+ * first caller's board to everyone after them.
+ *
+ * Every read and write goes through withTenant, which sets all three tenants GUCs
+ * in one transaction: the org, the project set and the key's role. Nothing here
+ * filters by project itself — the database does, so a tool that forgets cannot
+ * widen what its caller may see.
  */
-export function createContextServer(db: Db, orgId: string): McpServer {
+export function createContextServer(db: Db, scope: KeyScope): McpServer {
+  const orgId = scope.orgId;
   const server = new McpServer({ name: "context-shared", version: "0.8.0" });
+
+  /**
+   * A refused row reaches the caller as a sentence about their key, not as the
+   * name of a policy. The refusal itself is the database's: this only explains it.
+   */
+  function describeRefusal(error: unknown): string {
+    const message = describe(error);
+    if (!message.includes("row-level security policy")) return message;
+    if (scope.role === "read") {
+      return (
+        "This key is read-only, so it cannot write to the board. A key cannot be both " +
+        "reader and writer — ask for one with role 'write'."
+      );
+    }
+    return (
+      "This key is scoped to specific projects and that write landed outside them. " +
+      `Publish into ${(scope.projectIds ?? []).join(", ")} or ask for a key that covers ` +
+      "the project you meant."
+    );
+  }
 
   server.registerTool(
     "list_projects",
@@ -95,9 +121,9 @@ export function createContextServer(db: Db, orgId: string): McpServer {
     },
     async (): Promise<ToolResult> => {
       try {
-        return ok(formatProjects(await withTenant(db, orgId, listProjects)));
+        return ok(formatProjects(await withTenant(db, scope, listProjects)));
       } catch (error) {
-        return fail(describe(error));
+        return fail(describeRefusal(error));
       }
     },
   );
@@ -115,7 +141,7 @@ export function createContextServer(db: Db, orgId: string): McpServer {
     },
     async (input): Promise<ToolResult> => {
       try {
-        const result = await withTenant(db, orgId, (client) =>
+        const result = await withTenant(db, scope, (client) =>
           publishCard(client, orgId, input),
         );
         const verb = result.created ? "Published" : "Updated";
@@ -145,7 +171,7 @@ export function createContextServer(db: Db, orgId: string): McpServer {
     },
     async (input): Promise<ToolResult> => {
       try {
-        const result = await withTenant(db, orgId, (client) =>
+        const result = await withTenant(db, scope, (client) =>
           publishChange(client, orgId, input),
         );
         const verb = result.created ? "Published" : "Updated";
@@ -180,22 +206,24 @@ export function createContextServer(db: Db, orgId: string): McpServer {
     },
     async (input): Promise<ToolResult> => {
       try {
-        const results = await withTenant(db, orgId, async (client) => ({
+        const results = await withTenant(db, scope, async (client) => ({
           cards: input.kind === "change" ? [] : await searchCards(client, input),
           changes: input.kind === "card" ? [] : await searchChanges(client, input),
         }));
-        const scope = { project: input.project, module: input.module };
+        // A name of its own: `scope` in this factory is the key's, and shadowing it
+        // here once silently sent a coverage query to the wrong tenant.
+        const coverageScope = { project: input.project, module: input.module };
         // An empty result carries coverage, because only this handler can tell an
         // empty board from a query that missed. The text is rendered from the same
         // structured value the client receives.
         const empty = results.cards.length === 0 && results.changes.length === 0;
         const coverage = empty
-          ? await withTenant(db, orgId, (client) => scopeCoverage(client, scope))
+          ? await withTenant(db, scope, (client) => scopeCoverage(client, coverageScope))
           : undefined;
         const structured = toSearchResult(results.cards, results.changes, coverage);
-        return okStructured(formatResults(structured, scope), structured);
+        return okStructured(formatResults(structured, coverageScope), structured);
       } catch (error) {
-        return fail(describe(error));
+        return fail(describeRefusal(error));
       }
     },
   );
@@ -217,11 +245,11 @@ export function createContextServer(db: Db, orgId: string): McpServer {
     },
     async (input): Promise<ToolResult> => {
       try {
-        const page = await withTenant(db, orgId, (client) => listCards(client, input));
+        const page = await withTenant(db, scope, (client) => listCards(client, input));
         const structured = toListCardsResult(page);
         return okStructured(formatCardPage(structured), structured);
       } catch (error) {
-        return fail(describe(error));
+        return fail(describeRefusal(error));
       }
     },
   );
@@ -239,12 +267,12 @@ export function createContextServer(db: Db, orgId: string): McpServer {
     },
     async (input): Promise<ToolResult> => {
       try {
-        const result = await withTenant(db, orgId, (client) =>
+        const result = await withTenant(db, scope, (client) =>
           reportCardProblem(client, orgId, input),
         );
         return ok(formatReport(result, input.project, input.card_key));
       } catch (error) {
-        return fail(describe(error));
+        return fail(describeRefusal(error));
       }
     },
   );
@@ -260,12 +288,12 @@ export function createContextServer(db: Db, orgId: string): McpServer {
     },
     async (input): Promise<ToolResult> => {
       try {
-        const result = await withTenant(db, orgId, (client) =>
+        const result = await withTenant(db, scope, (client) =>
           resolveDispute(client, input),
         );
         return ok(formatResolve(result, input.project, input.card_key, input.note));
       } catch (error) {
-        return fail(describe(error));
+        return fail(describeRefusal(error));
       }
     },
   );
@@ -281,12 +309,12 @@ export function createContextServer(db: Db, orgId: string): McpServer {
     },
     async (input): Promise<ToolResult> => {
       try {
-        const changes = await withTenant(db, orgId, (client) =>
+        const changes = await withTenant(db, scope, (client) =>
           recentChanges(client, input),
         );
         return ok(formatChanges(changes));
       } catch (error) {
-        return fail(describe(error));
+        return fail(describeRefusal(error));
       }
     },
   );
@@ -306,12 +334,12 @@ export function createContextServer(db: Db, orgId: string): McpServer {
     },
     async (input): Promise<ToolResult> => {
       try {
-        const result = await withTenant(db, orgId, (client) =>
+        const result = await withTenant(db, scope, (client) =>
           claimWork(client, orgId, input),
         );
         return ok(formatClaimResult(result, input.project));
       } catch (error) {
-        return fail(describe(error));
+        return fail(describeRefusal(error));
       }
     },
   );
@@ -328,12 +356,12 @@ export function createContextServer(db: Db, orgId: string): McpServer {
     },
     async (input): Promise<ToolResult> => {
       try {
-        const result = await withTenant(db, orgId, (client) =>
+        const result = await withTenant(db, scope, (client) =>
           releaseWork(client, input),
         );
         return ok(formatReleaseResult(result, input.project, input.subject));
       } catch (error) {
-        return fail(describe(error));
+        return fail(describeRefusal(error));
       }
     },
   );
@@ -350,12 +378,12 @@ export function createContextServer(db: Db, orgId: string): McpServer {
     },
     async (input): Promise<ToolResult> => {
       try {
-        const claims = await withTenant(db, orgId, (client) =>
+        const claims = await withTenant(db, scope, (client) =>
           activeClaims(client, input),
         );
         return ok(formatActiveClaims(claims, input.project));
       } catch (error) {
-        return fail(describe(error));
+        return fail(describeRefusal(error));
       }
     },
   );
