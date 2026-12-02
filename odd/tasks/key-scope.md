@@ -46,8 +46,10 @@ hint that the key was once valid.
 **S8.** A `read` key cannot write. Every write tool refuses before touching the database, with a
 message that names the key's role and what to ask for. Hiding the tool is not enforcement.
 
-**S9.** A project-scoped key cannot create a project: there is no honest answer to "which project
-goes in this new org slot" from a caller that sees one project. Refused, naming the reason.
+**S9.** No MCP tool creates a project, and publishing never does it implicitly: `publish_context`
+and `publish_change` into a name the board does not have are refused, naming the nearest existing
+slugs. Projects are created in the panel, by a human. A caller that types `Zzyzx Unrelated` still
+lands in `zzyzx-unrelated`: requiring an existing project is not a reason to demand a slug.
 
 **S10.** A key with no scope behaves exactly as it does today: same org, same rows, same 401s,
 same `last_used_at` update. That equivalence is the regression guard for the whole feature.
@@ -67,7 +69,7 @@ and slug prefix (`1212…`/`1313…`), and both `scripts/db-test.sh` and `npm te
 |---|---|---|---|
 | T1 | S1-S5, S11, S12 | inline (migration 0006 + its SQL test) | `17f6573` |
 | T2 | S6, S8 | inline (mcp: pool, http, server, oauth) | `255edea` |
-| T3 | S9 | inline (`create_project`) | — |
+| T3 | S9 | inline (implicit creation removed; no tool) | `1f00134` |
 | T4 | S4, S5, S8 | inline (README + usage guide) | — |
 
 The panel side of S11 (login against `app.users`, org from membership instead of `PANEL_ORG_ID`,
@@ -159,3 +161,20 @@ What that settled:
 **L10** the read/write role is now enforced in the database, not only in the server: every write
 check adds `app.current_key_role() is distinct from 'read'`, so a read key cannot write even if a
 future tool forgets to ask. Both new guarantees were proven red by sabotage before being trusted.
+
+**L12** user, reversing decision 3 of L2: "No podria el mcp crear proyectos, no deberia".
+
+What that turned out to mean, and it was more than dropping a planned tool: `publish_context` and
+`publish_change` created a project on first use, so the MCP already created them — just without
+saying so. The directory was a side effect of whatever name an agent typed. Removed with
+`resolveProject`, `ConfusableProjectError`, `UnusableProjectNameError` and the `create_project` flag,
+and a test asserts the flag cannot bring it back.
+
+The other half of the decision lives in the panel: `/projects` gained creation, and asks before
+accepting a near-duplicate of an existing slug, because only the operator knows whether `checkouts`
+is a typo or a deliberate split.
+
+**L13** `requireExistingProject` had a latent bug that only mattered once it became the only way in:
+it looked the project up by the raw string and used the slugified form only for suggestions, so
+"Checkout" never found `checkout`. Fixed while taking over the path; the e2e now covers the
+human-typed name.
