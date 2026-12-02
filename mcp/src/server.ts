@@ -29,10 +29,8 @@ import type { Db, KeyScope } from "./db/pool.js";
 import { withTenant } from "./db/pool.js";
 import { SKILL_DOC, USAGE_GUIDE } from "./guide.js";
 import {
-  ConfusableProjectError,
   formatProjects,
   listProjects,
-  UnusableProjectNameError,
 } from "./projects.js";
 import { formatResults, searchInputSchema } from "./search.js";
 import {
@@ -67,13 +65,6 @@ function fail(text: string): ToolResult {
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/** The two refusals a publisher can act on; anything else is a real failure. */
-function describePublishError(error: unknown): string {
-  if (error instanceof ConfusableProjectError) return error.message;
-  if (error instanceof UnusableProjectNameError) return error.message;
-  return describe(error);
 }
 
 /**
@@ -145,15 +136,13 @@ export function createContextServer(db: Db, scope: KeyScope): McpServer {
           publishCard(client, orgId, input),
         );
         const verb = result.created ? "Published" : "Updated";
-        const note = result.projectCreated
-          ? ` New project on the board: \`${result.project}\`.`
-          : "";
+        const note = "";
         return ok(
           `${verb} \`${result.cardKey}\` in ${result.project}/${input.module}.${note}` +
             ` Version \`${result.updatedAt}\`.`,
         );
       } catch (error) {
-        return fail(describePublishError(error));
+        return fail(describeRefusal(error));
       }
     },
   );
@@ -175,9 +164,7 @@ export function createContextServer(db: Db, scope: KeyScope): McpServer {
           publishChange(client, orgId, input),
         );
         const verb = result.created ? "Published" : "Updated";
-        const projectNote = result.projectCreated
-          ? ` New project on the board: \`${result.project}\`.`
-          : "";
+        const projectNote = "";
         const staleNote =
           result.supersededCards.length > 0
             ? ` Marked stale: ${result.supersededCards.map((k) => `\`${k}\``).join(", ")}.`
@@ -188,7 +175,7 @@ export function createContextServer(db: Db, scope: KeyScope): McpServer {
             ` Version \`${result.updatedAt}\`.`,
         );
       } catch (error) {
-        return fail(describePublishError(error));
+        return fail(describeRefusal(error));
       }
     },
   );

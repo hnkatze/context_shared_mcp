@@ -1,7 +1,8 @@
 import type { PoolClient } from "pg";
 
 import { looseQuery } from "../fts.js";
-import { describeKeys, listKeys, resolveProject } from "../projects.js";
+import { toSlug } from "../slug.js";
+import { describeKeys, listKeys, requireExistingProject } from "../projects.js";
 import type { SourceRef } from "../refs.js";
 import type { SearchInput } from "../search.js";
 import type { ListCardsInput, PublishInput } from "./schema.js";
@@ -36,7 +37,6 @@ export type PublishResult = {
   readonly created: boolean;
   readonly updatedAt: string;
   readonly project: string;
-  readonly projectCreated: boolean;
 };
 
 export async function publishCard(
@@ -44,8 +44,10 @@ export async function publishCard(
   orgId: string,
   input: PublishInput,
 ): Promise<PublishResult> {
-  const project = await resolveProject(client, orgId, input.project, input.create_project);
-  const projectId = project.id;
+  // No creation here: the board's projects are created in the panel. The refusal names
+  // what exists, so a typo costs one round trip and a deliberate new project is an ask.
+  const projectId = await requireExistingProject(client, input.project, "Publishing a card");
+  const projectSlug = toSlug(input.project);
 
   // A guarded publish locks the row before reading it, which is what makes the
   // check and the write one step: a competing publish blocks here and then
@@ -63,9 +65,9 @@ export async function publishCard(
       // caller came looking for a card and left knowing which cards there are.
       const listed = await listKeys(client, projectId, "card");
       throw new Error(
-        `There is no card \`${input.card_key}\` in ${project.slug} to update: ` +
+        `There is no card \`${input.card_key}\` in ${projectSlug} to update: ` +
           "`expected_updated_at` was given, so nothing was created. " +
-          describeKeys(project.slug, "card", listed),
+          describeKeys(projectSlug, "card", listed),
       );
     }
     // Compared as the strings the server hands out, never in SQL: updated_at
@@ -127,8 +129,7 @@ export async function publishCard(
     cardKey: row.card_key,
     created: row.created,
     updatedAt: row.updated_at.toISOString(),
-    project: project.slug,
-    projectCreated: project.created,
+    project: projectSlug,
   };
 }
 
