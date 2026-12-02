@@ -42,3 +42,13 @@ insert into api_keys (org_id, name, key_prefix, key_hash)
 values ('44444444-4444-4444-4444-444444444444', 'rival', 'ctx_riv',
         encode(sha256(convert_to('ctx_rival_key', 'utf8')), 'hex'))
 on conflict (key_hash) do nothing;
+
+-- The panel's way in, for development only: password `dev-panel-password`, hashed by
+-- scripts/hash-password.mjs. The sign-in form wants the organization id and this password,
+-- which is exactly what a real operator types. Last in the file on purpose: the
+-- credentials reference organizations, so both of them must exist first.
+insert into app.org_credentials (org_id, password_hash) values
+  ('33333333-3333-3333-3333-333333333333', 'scrypt:16384:8:1:u2E601CV03pkSUVpOmfi7Q==:1Cll5dkxEFwqDbzvRw7023TzyXmE/uJTPbhveYC/hmY='),
+  ('44444444-4444-4444-4444-444444444444', 'scrypt:16384:8:1:u2E601CV03pkSUVpOmfi7Q==:1Cll5dkxEFwqDbzvRw7023TzyXmE/uJTPbhveYC/hmY=')
+on conflict (org_id) do nothing;
+

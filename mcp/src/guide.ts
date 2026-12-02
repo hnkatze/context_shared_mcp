@@ -1,7 +1,9 @@
 export const USAGE_GUIDE = `# context_shared — how this board expects to be used
 
-The board holds two things, and choosing between them is the only decision you
-have to make before publishing.
+The board holds two kinds of knowledge, and choosing between them is the only
+decision you have to make before publishing. It also holds a third, shorter-lived
+thing — a claim — which is coordination rather than knowledge. See *Before you
+start editing*.
 
 | | **Card** | **Change note** |
 |---|---|---|
@@ -25,6 +27,47 @@ When you know something moved but not what to search for — the morning after
 someone else's deploy, or picking up a module a teammate has been in — call
 \`recent_changes\` instead. It is the feed: newest first, filterable by
 \`project\`, \`module\` and \`since\`.
+
+## Two forms of the same answer
+
+\`list_cards\` and \`search_context\` also return the result as structured data,
+beside the markdown. Nothing changes for a reader: the prose is generated from
+that data, so it says what it always said. It matters to a client that wants to
+render cards as UI, or to filter them without matching on words.
+
+## When a search comes back empty
+
+An empty \`search_context\` tells you about the board, not about your query alone:
+it reports how many cards and change notes exist in the scope you searched and
+when the last one was published. Read that sentence before concluding anything.
+"Nobody has published here yet" and "nothing matched your words" lead to
+different next moves, and only one of them means you are on your own.
+
+To read rather than search, use \`list_cards\`: \`project\`, \`module\`, \`tags\`,
+\`card_key\` and \`stale_only\`, ordered so the same query always gives the same
+page. It reports how many matched next to how many it returned, so a clipped page
+is visible. A card already superseded by a change note comes back labelled with
+that change — read the label before trusting the card.
+
+## Before you start editing
+
+Call \`whats_being_worked_on\`, then \`claim_work\` on the subject you are about
+to touch. A subject is free text: a module, a directory, a file or a ticket. Two
+claims overlap when their subjects are equal ignoring case, or when one holds the
+other at a \`/\` boundary — \`mcp/src/oauth\` covers
+\`mcp/src/oauth/routes.ts\`, and does not cover \`mcp/src/oauthx\`.
+
+An overlap is **reported, never enforced**. Nothing on this board can stop
+another agent; it can only tell you. Read the overlap, decide whether to
+coordinate or pick a different subject, and carry on.
+
+The claim expires on its own: 45 minutes by default, 480 at most. Re-claim the
+same subject to extend it. Call \`release_work\` when you are done — it releases
+only your own, and it names whoever does hold the subject rather than reporting a
+silent no-op.
+
+Claims are not knowledge. They never appear in \`search_context\`, and unlike a
+publish a claim never creates the project it names.
 
 ## Publishing a card
 
@@ -57,6 +100,27 @@ Fill the two halves a diff never gives a reader:
 \`occurred_at\` is when the change landed, not when you wrote it down. Leave it
 off and it defaults to now; correcting the note later never moves it.
 
+## When a card is wrong
+
+If a card contradicts what you can see, do not silently work around it and do not
+republish somebody else's fact. Call \`report_card_problem\` with what is wrong
+and the evidence: the card is then labelled as disputed in both readings, and its
+author can act on it. \`resolve_dispute\` closes the doubt once it is settled and
+records who settled it, and why. A dispute never edits the card — the fix, if
+there is one, is a guarded republish by somebody entitled to make it.
+
+## Publishing over somebody
+
+Every publish returns the version it wrote. Pass it back as
+\`expected_updated_at\` on your next write and the publish is refused — writing
+nothing — if somebody got there first, naming who. Pass a version for a key that
+does not exist and it is refused rather than creating it. Omit the field and the
+publish overwrites: that is the old behaviour, and the reason two agents used to
+erase each other in silence.
+
+The check is part of the write, not a read followed by one, so of two concurrent
+guarded publishes exactly one wins.
+
 ## Naming a project
 
 \`project\` is a plain name. "BipBip BackOffice" and "bipbip-backoffice" land on
@@ -68,6 +132,17 @@ and the neighbour is named back to you. Publish under that neighbour, or repeat
 the call with \`create_project: true\` when the split is deliberate. That guard is
 what keeps \`bipbip-backoffice\` and \`bipbipbackoffice\` from becoming two boards
 that each hold half the truth.
+
+Tools that never create a project — claims, disputes — refuse an unknown name the
+same way, with the nearest slugs attached, so a typo costs one round trip rather
+than two.
+
+## Limits
+
+Every field has a ceiling and every array holds at most twenty entries; the exact
+numbers live in each tool's own schema, where they are enforced, and they are set
+well above what this guide asks for. A refusal names the field and its limit, so
+shorten the one thing rather than dropping the card.
 
 ## Naming a card, naming a change
 
@@ -97,9 +172,10 @@ exist to prevent. \`orders-idempotency-window-2026-08\` is a good key.
 
 1. \`recent_changes\` when you come back to a module somebody else has touched.
 2. \`search_context\` before assuming, and before asking a person.
-3. Do the work.
-4. \`publish_change\` for what you shipped, \`publish_context\` for what you
-   learned that the code will never say.`;
+3. \`whats_being_worked_on\`, then \`claim_work\` on what you are about to touch.
+4. Do the work.
+5. \`publish_change\` for what you shipped, \`publish_context\` for what you
+   learned that the code will never say, then \`release_work\`.`;
 
 export const SKILL_DOC = `---
 name: context-shared
@@ -121,6 +197,24 @@ sweeps both kinds. Leave \`project\` unset to sweep the organization.
 
 When you know something moved but not what to search for — after a deploy, or
 picking up a module a teammate has been in — call \`recent_changes\`.
+
+## Read, do not guess
+
+\`list_cards\` is the deterministic read: \`project\`, \`module\`, \`tags\`,
+\`card_key\`, \`stale_only\`, with the total next to the returned count. A card
+labelled superseded has been killed by a change note — read the change, not the
+card. An empty \`search_context\` reports what the scope holds and when it was last
+published, so "empty board" and "your words missed" are different answers. Both
+of those tools also return the result as structured data beside the prose, and
+the prose is generated from it, so the two cannot disagree.
+
+## Claim before you edit
+
+\`whats_being_worked_on\`, then \`claim_work\` on the subject you are about to
+touch, before you touch it. Subjects overlap when equal ignoring case or when one
+holds the other at a \`/\` boundary. An overlap is reported, never enforced: read
+it and decide. The claim expires by itself — 45 minutes by default — and
+\`release_work\` only releases your own.
 
 ## Publish what you shipped
 
@@ -147,11 +241,29 @@ contract, a scope that is not in the type, an ordering the spec omits — call
   existing name is refused — publish under the neighbour it names, or repeat
   with \`create_project: true\`.
 
+## Do not erase somebody else
+
+Every publish returns a version. Hold it and send it as \`expected_updated_at\`
+to have the publish refused — writing nothing, naming who won — instead of
+overwriting another agent's card or note. Send one for a key that does not exist
+and it is refused rather than creating it. The check is part of the write, so of
+two concurrent guarded publishes exactly one wins.
+
+## When a card is wrong
+
+\`report_card_problem\` records that a card contradicts what you can see: the
+dispute is labelled in both readings and its author can act on it. Do not
+republish somebody else's fact to fix it. \`resolve_dispute\` closes the doubt and
+keeps the record.
+
 ## Do not publish
 
 As a card: anything already legible in the repository, the types, or the spec.
 A board of restated signatures is worse than an empty one.
 
 As a change note: anything you cannot anchor to a commit, PR, endpoint or file.
+
+Every field has a ceiling and every array twenty entries; each schema states its
+limit where it is enforced, so shorten what you wrote rather than dropping it.
 
 Call \`usage_guide\` on the server for the full contract.`;

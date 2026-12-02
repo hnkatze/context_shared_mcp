@@ -126,11 +126,24 @@ function makeTransport(apiKey: string): StdioClientTransport {
 
 
 /**
- * The suite asserts insert-versus-update and first-time project creation, so it
- * cannot inherit either from a previous run. Clearing through the same tenant
- * mechanism the server uses keeps the test honest about what an ordinary role may do.
+ * Publishing never creates a project, so the suite provisions the ones it uses the same way
+ * the panel does: a row, under the tenant, before anything else runs. Names are kept apart
+ * on purpose — the near-miss guard refuses a slug that reads like an existing one.
  */
-async function resetCards(): Promise<void> {
+const SUITE_PROJECTS: readonly (readonly [string, string])[] = [
+  ["ledgerworks", "Ledger Works"],
+  ["disputeworks", "Dispute Works"],
+  ["quillmarsh", "Quill Marsh"],
+  ["rolodex", "Rolodex"],
+  ["zzyzx-unrelated", "Zzyzx Unrelated"],
+];
+
+/**
+ * The suite asserts insert-versus-update and a refusal for an unknown project, so it
+ * cannot inherit either from a previous run. Clearing through the same tenant mechanism
+ * the server uses keeps the test honest about what an ordinary role may do.
+ */
+async function resetBoard(): Promise<void> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL });
   try {
     for (const key of [API_KEY, RIVAL_KEY]) {
@@ -146,9 +159,17 @@ async function resetCards(): Promise<void> {
       try {
         await client.query("begin");
         await client.query("select set_config('app.current_org_id', $1, true)", [orgId]);
+        await client.query("delete from claims");
         await client.query("delete from change_notes");
         await client.query("delete from cards");
         await client.query("delete from projects where slug not in ('checkout', 'billing')");
+        for (const [slug, name] of SUITE_PROJECTS) {
+          await client.query(
+            "insert into projects (org_id, slug, name) values ($1, $2, $3) " +
+              "on conflict (org_id, slug) do nothing",
+            [orgId, slug, name],
+          );
+        }
         await client.query("commit");
       } finally {
         client.release();
@@ -160,7 +181,7 @@ async function resetCards(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  await resetCards();
+  await resetBoard();
 
   const client = new Client({ name: "context-shared-e2e", version: "0.1.0" });
   const transport = makeTransport(API_KEY);
@@ -170,10 +191,96 @@ async function main(): Promise<void> {
   const tools = await client.listTools();
   const names = tools.tools.map((tool) => tool.name).sort();
   check(
-    "exposes the six tools",
+    "exposes the twelve tools",
     names.join(",") ===
-      "list_projects,publish_change,publish_context,recent_changes,search_context,usage_guide",
+      "claim_work,list_cards,list_projects,publish_change,publish_context,recent_changes," +
+        "release_work,report_card_problem,resolve_dispute,search_context,usage_guide," +
+        "whats_being_worked_on",
     `got: ${names.join(",")}`,
+  );
+
+  // ------------------------------------------- a claim is coordination, not knowledge
+
+  const claimed = await client.callTool({
+    name: "claim_work",
+    arguments: {
+      project: "checkout",
+      subject: "mcp/src/oauth",
+      agent: "agent-one",
+      note: "rewriting the consent page",
+    },
+  });
+  check("claim_work claims a subject", textOf(claimed).startsWith("Claimed"), textOf(claimed));
+  check("a lone claim reports no overlap", !textOf(claimed).includes("overlap"), textOf(claimed));
+
+  const nested = await client.callTool({
+    name: "claim_work",
+    arguments: { project: "checkout", subject: "mcp/src/oauth/routes.ts", agent: "agent-two" },
+  });
+  check(
+    "a nested subject overlaps the directory that holds it",
+    textOf(nested).includes("1 other claim(s) overlap"),
+    textOf(nested),
+  );
+  check(
+    "an overlap is reported, never refused",
+    nested.isError !== true && textOf(nested).startsWith("Claimed"),
+    textOf(nested),
+  );
+
+  const extended = await client.callTool({
+    name: "claim_work",
+    arguments: {
+      project: "checkout",
+      subject: "mcp/src/oauth",
+      agent: "agent-one",
+      ttl_minutes: 90,
+    },
+  });
+  check(
+    "re-claiming extends instead of duplicating",
+    textOf(extended).startsWith("Extended"),
+    textOf(extended),
+  );
+
+  const board = textOf(
+    await client.callTool({ name: "whats_being_worked_on", arguments: { project: "checkout" } }),
+  );
+  check("whats_being_worked_on lists both claims", board.includes("Active claims (2)"), board);
+
+  const unknown = await client.callTool({
+    name: "claim_work",
+    arguments: { project: "no-such-project", subject: "x", agent: "agent-one" },
+  });
+  check(
+    "a claim never creates the project it names",
+    unknown.isError === true && textOf(unknown).includes("no project"),
+    textOf(unknown),
+  );
+
+  const seized = await client.callTool({
+    name: "release_work",
+    arguments: { project: "checkout", subject: "mcp/src/oauth", agent: "agent-two" },
+  });
+  check(
+    "releasing a claim you do not hold names the holder",
+    seized.isError !== true && textOf(seized).includes("held by agent-one"),
+    textOf(seized),
+  );
+
+  const released = await client.callTool({
+    name: "release_work",
+    arguments: { project: "checkout", subject: "mcp/src/oauth", agent: "agent-one" },
+  });
+  check("the holder can release its own claim", textOf(released).startsWith("Released"), textOf(released));
+
+  const notFoundOnTheBoard = textOf(
+    await client.callTool({ name: "search_context", arguments: { query: "rewriting the consent page" } }),
+  );
+  check(
+    "a claim never shows up in search_context",
+    !notFoundOnTheBoard.includes("mcp/src/oauth"),
+    notFoundOnTheBoard,
   );
 
   const projects = textOf(await client.callTool({ name: "list_projects", arguments: {} }));
@@ -248,9 +355,11 @@ async function main(): Promise<void> {
   const empty = textOf(
     await client.callTool({ name: "search_context", arguments: { query: "nonexistentterm" } }),
   );
+  // The old bare "Nothing on the board matched" is gone by design: the board has
+  // a card here, so the reply must say the query missed rather than the board being empty.
   check(
     "empty search explains itself",
-    empty.includes("Nothing on the board matched"),
+    empty.includes("matched none of them") && !empty.includes("Nothing on the board matched"),
     empty,
   );
 
@@ -260,12 +369,13 @@ async function main(): Promise<void> {
   });
   check("a thin why_not_obvious is rejected", thin.isError === true, textOf(thin));
 
-  // ------------------------------------------ a project is a name, not a registration
+  // ------------------------------------------ a project exists because a human made it
 
-  const newProject = await client.callTool({
+  // Typed as a human would: the name slugs to the project that the panel created.
+  const byHumanName = await client.callTool({
     name: "publish_context",
     arguments: cardPayload({
-      project: "BipBip BackOffice",
+      project: "Zzyzx Unrelated",
       module: "db",
       card_key: "pooler-limit",
       summary: "Serverless callers must dial the transaction pooler",
@@ -274,52 +384,65 @@ async function main(): Promise<void> {
     }),
   });
   check(
-    "publishing under an unknown name creates the project",
-    textOf(newProject).startsWith("Published") &&
-      textOf(newProject).includes("bipbip-backoffice"),
-    textOf(newProject),
+    "a human-typed project name resolves to the slug that exists",
+    textOf(byHumanName).startsWith("Published") &&
+      textOf(byHumanName).includes("zzyzx-unrelated"),
+    textOf(byHumanName),
   );
 
-  const withNew = textOf(await client.callTool({ name: "list_projects", arguments: {} }));
+  // The premise of the whole tool: publishing never creates a project, because creating one
+  // is a decision a human makes in the panel.
+  const unknownTarget = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "not-on-this-board",
+      card_key: "should-not-land",
+      why_not_obvious: POOLER_WHY,
+    }),
+  });
   check(
-    "the created project keeps the name as written",
-    withNew.includes("`bipbip-backoffice` — BipBip BackOffice"),
-    withNew,
+    "publishing into an unknown project is refused and says nothing was written",
+    unknownTarget.isError === true &&
+      textOf(unknownTarget).includes("never creates one") &&
+      textOf(unknownTarget).includes("created in the panel"),
+    textOf(unknownTarget),
   );
 
+  const afterRefusal = textOf(await client.callTool({ name: "list_projects", arguments: {} }));
+  check(
+    "the refused publish created no project",
+    !afterRefusal.includes("not-on-this-board"),
+    afterRefusal,
+  );
+
+  // A typo is the common case, so the refusal hands back the name that was meant.
   const confusable = await client.callTool({
     name: "publish_context",
     arguments: cardPayload({
-      project: "bipbipbackoffice",
+      project: "quillmarch",
       card_key: "typo-card",
       why_not_obvious: POOLER_WHY,
     }),
   });
   check(
-    "a near-miss name is refused instead of forking the board",
-    confusable.isError === true && textOf(confusable).includes("bipbip-backoffice"),
+    "a near-miss is refused and names the project that was meant",
+    confusable.isError === true && textOf(confusable).includes("quillmarsh"),
     textOf(confusable),
   );
 
-  const afterRefusal = textOf(await client.callTool({ name: "list_projects", arguments: {} }));
-  check(
-    "the refused name created nothing",
-    !afterRefusal.includes("`bipbipbackoffice`"),
-    afterRefusal,
-  );
-
+  // No knob re-enables creation: the boundary belongs to the tool, not to a flag.
   const forced = await client.callTool({
     name: "publish_context",
     arguments: cardPayload({
-      project: "bipbipbackoffice",
+      project: "quillmarch",
       card_key: "typo-card",
       why_not_obvious: POOLER_WHY,
       create_project: true,
     }),
   });
   check(
-    "create_project overrides the guard when the split is deliberate",
-    textOf(forced).startsWith("Published"),
+    "there is no create_project escape hatch left",
+    forced.isError === true && textOf(forced).includes("quillmarsh"),
     textOf(forced),
   );
 
@@ -500,7 +623,7 @@ async function main(): Promise<void> {
   const counted = textOf(await client.callTool({ name: "list_projects", arguments: {} }));
   check(
     "list_projects counts changes beside cards",
-    /`checkout` — Checkout \(\d+ cards, 2 changes\)/.test(counted),
+    /`checkout` — Checkout \(\d+ cards, 2 changes[,)]/.test(counted),
     counted,
   );
 
@@ -610,6 +733,1029 @@ async function main(): Promise<void> {
     "project listing is tenant scoped",
     rivalProjects.includes("checkout") && !rivalProjects.includes("billing"),
     rivalProjects,
+  );
+
+  // --- publish concurrency guard (expected_updated_at) ---
+  // Placed last and keyed on its own words so the earlier counts and searches
+  // never see these rows.
+  const versionOf = (text: string): string | undefined =>
+    /Version `([^`]+)`/.exec(text)?.[1];
+  const searchFor = async (query: string): Promise<string> =>
+    textOf(await client.callTool({ name: "search_context", arguments: { query } }));
+
+  const guardedFirst = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      card_key: "guard-ledger-rounding",
+      summary: "Zorblatt ledger rounds half to even",
+    }),
+  });
+  const versionOne = versionOf(textOf(guardedFirst));
+  // Without the version in the success text a caller has nothing to guard its next write with.
+  check("publish_context reports the version it created", versionOne !== undefined, textOf(guardedFirst));
+
+  const guardedUpdate = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      card_key: "guard-ledger-rounding",
+      summary: "Zorblatt ledger rounds half to even, winner",
+      // A different author from the one holding versionOne, so the refusal has a
+      // name to report that is not simply our own echoed back at us.
+      author: "guarded-winner",
+      expected_updated_at: versionOne,
+    }),
+  });
+  const versionTwo = versionOf(textOf(guardedUpdate));
+  // A matching version is the happy path; the new version must move or chained guarded writes could never be told apart.
+  check(
+    "a guarded republish with the current version updates and returns a new version",
+    guardedUpdate.isError !== true &&
+      textOf(guardedUpdate).startsWith("Updated") &&
+      versionTwo !== undefined &&
+      versionTwo !== versionOne,
+    textOf(guardedUpdate),
+  );
+
+  const stale = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      card_key: "guard-ledger-rounding",
+      summary: "Zorblatt ledger loser overwrite",
+      expected_updated_at: versionOne,
+    }),
+  });
+  check(
+    "a stale expected_updated_at is refused, naming who won and the version",
+    stale.isError === true &&
+      textOf(stale).includes("changed since you read it") &&
+      textOf(stale).includes("guarded-winner") &&
+      versionTwo !== undefined &&
+      textOf(stale).includes(versionTwo),
+    textOf(stale),
+  );
+  // The refusal text alone proves nothing: the data loss this guard exists to stop is a write that happens anyway.
+  const afterStale = await searchFor("Zorblatt ledger");
+  check(
+    "a refused stale publish wrote nothing",
+    afterStale.includes("winner") && !afterStale.includes("loser overwrite"),
+    afterStale,
+  );
+
+  const ghost = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      card_key: "guard-ghost-card",
+      summary: "Quixnarf phantom card that must never exist",
+      expected_updated_at: "2026-01-01T00:00:00.000Z",
+    }),
+  });
+  check(
+    "a guarded publish of a key that does not exist is refused",
+    ghost.isError === true && textOf(ghost).includes("no card"),
+    textOf(ghost),
+  );
+  // The refusal has to hand back what does exist. A caller who typed the wrong
+  // key should not need a second round trip to discover the right one.
+  check(
+    "the refusal names the cards that do exist in that project",
+    textOf(ghost).includes("The cards in checkout"),
+    textOf(ghost),
+  );
+  // "Update version X" must not be satisfiable by creating a row that was never there.
+  const ghostSearch = await searchFor("Quixnarf phantom");
+  check(
+    "a refused guarded publish created nothing",
+    !ghostSearch.includes("guard-ghost-card") && !ghostSearch.includes("Quixnarf"),
+    ghostSearch,
+  );
+
+  const unguarded = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      card_key: "guard-ledger-rounding",
+      summary: "Zorblatt ledger deliberate unguarded overwrite",
+    }),
+  });
+  // The field is optional so existing callers must keep their last-write-wins behaviour.
+  const afterUnguarded = await searchFor("Zorblatt ledger");
+  check(
+    "omitting expected_updated_at still overwrites",
+    unguarded.isError !== true &&
+      textOf(unguarded).startsWith("Updated") &&
+      afterUnguarded.includes("deliberate unguarded overwrite"),
+    textOf(unguarded) + "\n" + afterUnguarded,
+  );
+
+  const raceBase = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      card_key: "guard-race-card",
+      summary: "Blimpwick race card baseline",
+    }),
+  });
+  const raceVersion = versionOf(textOf(raceBase));
+  // Check-then-write must be atomic: two writers holding the same version cannot both win.
+  const raced = await Promise.all(
+    ["alpha", "beta"].map((who) =>
+      client.callTool({
+        name: "publish_context",
+        arguments: cardPayload({
+          card_key: "guard-race-card",
+          summary: `Blimpwick race card by ${who}`,
+          expected_updated_at: raceVersion,
+        }),
+      }),
+    ),
+  );
+  const raceWins = raced.filter((r) => r.isError !== true).length;
+  const raceRefusals = raced.filter((r) => r.isError === true).length;
+  check(
+    "of two concurrent guarded publishes exactly one wins",
+    raceBase.isError !== true && raceWins === 1 && raceRefusals === 1,
+    raced.map((r) => textOf(r)).join("\n"),
+  );
+
+  const guardedChange = await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      change_key: "guard-change-note",
+      title: "Snazzlewick original change title",
+      supersedes_cards: [],
+    }),
+  });
+  const changeVersion = versionOf(textOf(guardedChange));
+  const changeUpdate = await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      change_key: "guard-change-note",
+      title: "Snazzlewick first correction",
+      supersedes_cards: [],
+      author: "note-winner",
+      expected_updated_at: changeVersion,
+    }),
+  });
+  const staleChange = await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      change_key: "guard-change-note",
+      title: "Snazzlewick stale correction",
+      supersedes_cards: [],
+      expected_updated_at: changeVersion,
+    }),
+  });
+  // Change notes have their own publish path, so the guard needs its own proof; the intermediate correction makes the version stale.
+  const changeSearch = await searchFor("Snazzlewick");
+  check(
+    "a stale correction of a change note is refused and writes nothing",
+    changeVersion !== undefined &&
+      changeUpdate.isError !== true &&
+      staleChange.isError === true &&
+      textOf(staleChange).includes("changed since you read it") &&
+      textOf(staleChange).includes("note-winner") &&
+      changeSearch.includes("first correction") &&
+      !changeSearch.includes("stale correction"),
+    textOf(staleChange) + "\n" + changeSearch,
+  );
+
+  // Same affordance on the change-note path: the note being corrected does not
+  // exist, so the refusal says which notes do.
+  const ghostNote = await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      change_key: "guard-ghost-note",
+      expected_updated_at: "2026-01-01T00:00:00.000Z",
+    }),
+  });
+  check(
+    "a guarded correction of a missing note lists the notes that do exist",
+    ghostNote.isError === true &&
+      textOf(ghostNote).includes("no change note") &&
+      textOf(ghostNote).includes("The change notes in checkout"),
+    textOf(ghostNote),
+  );
+
+  // ------------------------------------------------------ reading the board by sweep
+
+  // A dedicated project, so the counts below are exact and cannot drift when an
+  // earlier section publishes something into checkout.
+  for (const [key, mod] of [
+    ["ledger-alpha-rule", "ledger"],
+    ["ledger-beta-rule", "ledger"],
+    ["ledger-gamma-rule", "ledger"],
+    ["ledger-omega-rule", "vault"],
+  ] as const) {
+    await client.callTool({
+      name: "publish_context",
+      arguments: cardPayload({
+        project: "ledgerworks",
+        module: mod,
+        card_key: key,
+        summary: `Quibblesnap ${key}`,
+        tags: ["sweepable"],
+      }),
+    });
+  }
+
+  const sweep = textOf(
+    await client.callTool({ name: "list_cards", arguments: { project: "ledgerworks" } }),
+  );
+  // Deterministic order is project, module, card_key: ledger before vault, alpha before beta.
+  check(
+    "list_cards sweeps a project, all of it, in key order",
+    sweep.includes("# Cards (4)") &&
+      sweep.indexOf("ledger-alpha-rule") < sweep.indexOf("ledger-beta-rule") &&
+      sweep.indexOf("ledger-gamma-rule") < sweep.indexOf("ledger-omega-rule"),
+    sweep,
+  );
+
+  const byModule = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "ledgerworks", module: "vault" },
+    }),
+  );
+  check(
+    "list_cards narrows to a module",
+    byModule.includes("ledger-omega-rule") && !byModule.includes("ledger-alpha-rule"),
+    byModule,
+  );
+
+  const single = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "ledgerworks", card_key: "ledger-gamma-rule" },
+    }),
+  );
+  // Exactly one card: the header count and a single key line, nothing from its neighbours.
+  check(
+    "the card_key filter fetches exactly one card",
+    single.includes("# Cards (1)") &&
+      occurrences(single, "key: `") === 1 &&
+      single.includes("ledger-gamma-rule"),
+    single,
+  );
+
+  const clipped = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "ledgerworks", limit: 3 },
+    }),
+  );
+  // A clipped page must say so; otherwise a reader takes 3 cards for the whole module.
+  check(
+    "list_cards reports the total beside the returned count when the limit clips",
+    clipped.includes("3 of 4 shown") && occurrences(clipped, "key: `") === 3,
+    clipped,
+  );
+
+  const fresh = textOf(
+    await client.callTool({ name: "list_cards", arguments: { project: "ledgerworks" } }),
+  );
+  check("a card nobody superseded carries no stale label", !fresh.includes("STALE"), fresh);
+
+  const superseding = await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      project: "ledgerworks",
+      module: "ledger",
+      change_key: "ledger-beta-rewrite",
+      title: "Quibblesnap beta rule replaced",
+      supersedes_cards: ["ledger-beta-rule"],
+    }),
+  });
+  check("the superseding change publishes", superseding.isError !== true, textOf(superseding));
+
+  const labelled = textOf(
+    await client.callTool({ name: "list_cards", arguments: { project: "ledgerworks" } }),
+  );
+  // Labelled, not hidden: all four are still there, and only beta names its replacement.
+  check(
+    "a superseded card is labelled with the change_key that replaced it, not hidden",
+    labelled.includes("# Cards (4)") &&
+      labelled.includes("superseded by change `ledger-beta-rewrite`") &&
+      occurrences(labelled, "STALE") === 1,
+    labelled,
+  );
+
+  const onlyStale = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "ledgerworks", stale_only: true },
+    }),
+  );
+  check(
+    "stale_only returns only the labelled cards",
+    onlyStale.includes("# Cards (1)") &&
+      onlyStale.includes("ledger-beta-rule") &&
+      !onlyStale.includes("ledger-alpha-rule"),
+    onlyStale,
+  );
+
+  const nobody = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "ledgerworks", module: "no-such-module" },
+    }),
+  );
+  check(
+    "list_cards on an unwritten scope says nobody published anything",
+    nobody.includes("Nobody published") && !nobody.includes("# Cards"),
+    nobody,
+  );
+
+  // ------------------------------------------- an empty answer says what it is empty of
+
+  const missed = textOf(
+    await client.callTool({
+      name: "search_context",
+      arguments: { project: "ledgerworks", query: "zxqvnotaword" },
+    }),
+  );
+  // Scope has 4 cards and 1 change: the reply must give the counts and blame the query, not the board.
+  check(
+    "a missed query states what the scope holds",
+    missed.includes("4 cards") &&
+      missed.includes("1 change notes") &&
+      missed.includes("matched none of them") &&
+      missed.includes("list_cards") &&
+      !missed.includes("Nothing on the board matched"),
+    missed,
+  );
+
+  const missedInModule = textOf(
+    await client.callTool({
+      name: "search_context",
+      arguments: { project: "ledgerworks", module: "vault", query: "zxqvnotaword" },
+    }),
+  );
+  // The module is part of the scope: vault holds one card and no changes, not the project's totals.
+  check(
+    "coverage honours the module the caller searched",
+    missedInModule.includes("1 cards") && missedInModule.includes("0 change notes"),
+    missedInModule,
+  );
+
+  const voidScope = textOf(
+    await client.callTool({
+      name: "search_context",
+      arguments: { project: "ledgerworks", module: "no-such-module", query: "zxqvnotaword" },
+    }),
+  );
+  check(
+    "an empty scope says it is an empty board, not a missing match",
+    voidScope.includes("Nobody has published anything") &&
+      voidScope.includes("empty board") &&
+      !voidScope.includes("matched none of them"),
+    voidScope,
+  );
+
+  const successful = textOf(
+    await client.callTool({
+      name: "search_context",
+      arguments: { project: "ledgerworks", query: "Quibblesnap" },
+    }),
+  );
+  check(
+    "a successful search carries no coverage footer",
+    successful.includes("ledger-alpha-rule") && !successful.includes("holds 4 cards"),
+    successful,
+  );
+
+  const lastSeen = textOf(await client.callTool({ name: "list_projects", arguments: {} }));
+  // Ledgerworks was written to a moment ago, so it must show a last-publish; the count-distinct
+  // numbers beside it must also stay exact (4 cards, 1 change), not multiplied by the join.
+  check(
+    "list_projects reports a last-publish for a project with content",
+    /`ledgerworks` — [^\n]*\(4 cards, 1 changes, last published \d{4}-\d{2}-\d{2}, /.test(lastSeen),
+    lastSeen,
+  );
+
+  // ------------------------------------------- a dispute is doubt, not an edit
+
+  // Its own project, so the counts above cannot drift. Two cards: one gets
+  // disputed, the other proves a clean card is neither labelled nor listed.
+  const DISPUTED_SUMMARY = "Wumpusfern settlements close at midnight UTC";
+  for (const [key, summary] of [
+    ["wumpusfern-cutoff", DISPUTED_SUMMARY],
+    ["wumpusfern-clean", "Wumpusfern refunds post the same day"],
+  ] as const) {
+    await client.callTool({
+      name: "publish_context",
+      arguments: cardPayload({
+        project: "disputeworks",
+        module: "settlement",
+        card_key: key,
+        summary,
+        tags: ["disputable"],
+      }),
+    });
+  }
+
+  const reported = await client.callTool({
+    name: "report_card_problem",
+    arguments: {
+      project: "disputeworks",
+      card_key: "wumpusfern-cutoff",
+      reporter: "fe-dev",
+      what_wrong: "The cutoff is 23:00 UTC in production, not midnight",
+      evidence: "GET /v1/settlements/cutoff",
+    },
+  });
+  check(
+    "report_card_problem opens a dispute and returns the open count",
+    reported.isError !== true && textOf(reported).includes("1 open dispute"),
+    textOf(reported),
+  );
+
+  const listedDisputed = textOf(
+    await client.callTool({ name: "list_cards", arguments: { project: "disputeworks" } }),
+  );
+  // Labelled, not hidden, and only the disputed one: both cards are still listed.
+  check(
+    "list_cards labels the disputed card with its open count, and only that card",
+    listedDisputed.includes("# Cards (2)") &&
+      occurrences(listedDisputed, "DISPUTED") === 1 &&
+      listedDisputed.includes("1 open dispute") &&
+      listedDisputed.includes(DISPUTED_SUMMARY),
+    listedDisputed,
+  );
+
+  const searchedDisputed = textOf(
+    await client.callTool({
+      name: "search_context",
+      arguments: { project: "disputeworks", query: "Wumpusfern" },
+    }),
+  );
+  // S3 names both readings; list_cards alone would leave search showing the card as trusted.
+  check(
+    "search_context labels the same card as disputed, once, and still shows it",
+    searchedDisputed.includes("wumpusfern-cutoff") &&
+      searchedDisputed.includes("wumpusfern-clean") &&
+      occurrences(searchedDisputed, "DISPUTED") === 1,
+    searchedDisputed,
+  );
+
+  const onlyDisputed = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "disputeworks", disputed_only: true },
+    }),
+  );
+  check(
+    "disputed_only returns the disputed card and not the clean one",
+    onlyDisputed.includes("# Cards (1)") &&
+      onlyDisputed.includes("wumpusfern-cutoff") &&
+      !onlyDisputed.includes("wumpusfern-clean"),
+    onlyDisputed,
+  );
+
+  const second = await client.callTool({
+    name: "report_card_problem",
+    arguments: {
+      project: "disputeworks",
+      card_key: "wumpusfern-cutoff",
+      reporter: "qa-bot",
+      what_wrong: "A settlement at 23:30 UTC landed on the next day",
+    },
+  });
+  check(
+    "a second report raises the open count to two",
+    second.isError !== true && textOf(second).includes("2 open dispute"),
+    textOf(second),
+  );
+
+  const unknownKey = await client.callTool({
+    name: "report_card_problem",
+    arguments: {
+      project: "disputeworks",
+      card_key: "wumpusfern-typo",
+      reporter: "fe-dev",
+      what_wrong: "This key does not exist at all",
+    },
+  });
+  // The refusal must be actionable: it names the keys that do exist.
+  check(
+    "reporting on an unknown card_key is refused and names the keys that exist",
+    unknownKey.isError === true &&
+      textOf(unknownKey).includes("wumpusfern-typo") &&
+      textOf(unknownKey).includes("wumpusfern-cutoff") &&
+      textOf(unknownKey).includes("wumpusfern-clean"),
+    textOf(unknownKey),
+  );
+
+  const unknownProject = await client.callTool({
+    name: "report_card_problem",
+    arguments: {
+      project: "no-such-disputeworks",
+      card_key: "wumpusfern-cutoff",
+      reporter: "fe-dev",
+      what_wrong: "This project does not exist at all",
+    },
+  });
+  const projectsAfter = textOf(await client.callTool({ name: "list_projects", arguments: {} }));
+  check(
+    "reporting on an unknown project is refused and creates nothing",
+    unknownProject.isError === true && !projectsAfter.includes("no-such-disputeworks"),
+    textOf(unknownProject),
+  );
+
+  const resolved = await client.callTool({
+    name: "resolve_dispute",
+    arguments: {
+      project: "disputeworks",
+      card_key: "wumpusfern-cutoff",
+      resolved_by: "be-dev",
+      note: "card republished",
+    },
+  });
+  check(
+    "resolve_dispute closes every open dispute and reports how many",
+    resolved.isError !== true && textOf(resolved).includes("Closed 2 open dispute"),
+    textOf(resolved),
+  );
+
+  const afterResolve = textOf(
+    await client.callTool({ name: "list_cards", arguments: { project: "disputeworks" } }),
+  );
+  check(
+    "once resolved, the DISPUTED label disappears from list_cards",
+    afterResolve.includes("# Cards (2)") && !afterResolve.includes("DISPUTED"),
+    afterResolve,
+  );
+
+  const noneDisputed = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "disputeworks", disputed_only: true },
+    }),
+  );
+  check(
+    "disputed_only no longer returns a resolved card",
+    noneDisputed.includes("Nobody published") && !noneDisputed.includes("wumpusfern-cutoff"),
+    noneDisputed,
+  );
+
+  const again = await client.callTool({
+    name: "resolve_dispute",
+    arguments: {
+      project: "disputeworks",
+      card_key: "wumpusfern-cutoff",
+      resolved_by: "be-dev",
+    },
+  });
+  check(
+    "resolving again says there was nothing open",
+    again.isError !== true &&
+      textOf(again).includes("Nothing was open") &&
+      !textOf(again).includes("Closed"),
+    textOf(again),
+  );
+
+  // S6: neither the report nor the resolve may rewrite what somebody published.
+  const afterAll = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "disputeworks", card_key: "wumpusfern-cutoff" },
+    }),
+  );
+  check(
+    "the card's own summary and why-not-obvious are unchanged after report and resolve",
+    afterAll.includes(`## ${DISPUTED_SUMMARY}`) && afterAll.includes(WHY),
+    afterAll,
+  );
+
+  // S7: stale_only and disputed_only must AND, not OR. A mix-up between the two
+  // parameters would filter on the wrong column and still look plausible, so the
+  // setup builds a card that satisfies both and one that satisfies only stale.
+  const bothKey = "wumpusfern-both-marks";
+  await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "disputeworks",
+      module: "settlements",
+      card_key: bothKey,
+      summary: "Wumpusfern marks settle at the midday cut",
+    }),
+  });
+  await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "disputeworks",
+      module: "settlements",
+      card_key: "wumpusfern-stale-only",
+      summary: "Wumpusfern card nobody ever doubted",
+    }),
+  });
+  await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      project: "disputeworks",
+      module: "settlements",
+      change_key: "wumpusfern-cut-moved",
+      title: "The Wumpusfern cut moved to midday",
+      supersedes_cards: [bothKey, "wumpusfern-stale-only"],
+    }),
+  });
+  await client.callTool({
+    name: "report_card_problem",
+    arguments: {
+      project: "disputeworks",
+      card_key: bothKey,
+      reporter: "fe-dev",
+      what_wrong: "Midday only applies to new marks, not to settled ones",
+    },
+  });
+
+  const bothFilters = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: {
+        project: "disputeworks",
+        stale_only: true,
+        disputed_only: true,
+      },
+    }),
+  );
+  check(
+    "stale_only and disputed_only both have to hold",
+    bothFilters.includes(bothKey) &&
+      !bothFilters.includes("wumpusfern-stale-only"),
+    bothFilters,
+  );
+
+  // The same two cards, one filter: the stale one that was never doubted must
+  // still be listed, or the previous check would pass for the wrong reason.
+  const staleOnly = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "disputeworks", stale_only: true },
+    }),
+  );
+  check(
+    "stale_only alone still lists the card nobody disputed",
+    staleOnly.includes("wumpusfern-stale-only") && staleOnly.includes(bothKey),
+    staleOnly,
+  );
+
+  // ------------------------------------------------ ceilings and guiding refusals
+
+  // A ceiling is only useful if the refusal tells the caller WHICH field to
+  // shorten and to WHAT. The text is asserted, not just isError, because the
+  // default zod message ("Too big: expected string to have <=200 characters")
+  // is only as good as the path the SDK prefixes to it.
+  const overlong = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "quillmarsh",
+      card_key: "quillmarsh-overlong",
+      summary: "x".repeat(201),
+    }),
+  });
+  check(
+    "an over-long summary is refused and the refusal names the field and the limit",
+    overlong.isError === true &&
+      textOf(overlong).includes("summary") &&
+      textOf(overlong).includes("200"),
+    textOf(overlong),
+  );
+
+  const overlongNote = await client.callTool({
+    name: "publish_change",
+    arguments: changePayload({
+      project: "quillmarsh",
+      change_key: "quillmarsh-overlong-note",
+      what_changed: "y".repeat(4001),
+    }),
+  });
+  check(
+    "an over-long what_changed is refused and the refusal names the field and the limit",
+    overlongNote.isError === true &&
+      textOf(overlongNote).includes("what_changed") &&
+      textOf(overlongNote).includes("4000"),
+    textOf(overlongNote),
+  );
+
+  const overlongEntry = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "quillmarsh",
+      card_key: "quillmarsh-overlong-entry",
+      gotchas: ["z".repeat(501)],
+    }),
+  });
+  check(
+    "an over-long gotchas entry is refused and the refusal names the field and the limit",
+    overlongEntry.isError === true &&
+      textOf(overlongEntry).includes("gotchas") &&
+      textOf(overlongEntry).includes("500"),
+    textOf(overlongEntry),
+  );
+
+  const manyTags = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "quillmarsh",
+      card_key: "quillmarsh-many-tags",
+      tags: Array.from({ length: 21 }, (_, i) => `quilltag${i}`),
+    }),
+  });
+  check(
+    "an array over 20 entries is refused and the refusal names the field and the limit",
+    manyTags.isError === true &&
+      textOf(manyTags).includes("tags") &&
+      textOf(manyTags).includes("20"),
+    textOf(manyTags),
+  );
+
+  const atLimit = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "quillmarsh",
+      card_key: "quillmarsh-at-limit",
+      summary: "x".repeat(200),
+      tags: Array.from({ length: 20 }, (_, i) => `quilltag${i}`),
+    }),
+  });
+  // The boundary itself: a ceiling set one too low would refuse real cards.
+  check("a card exactly at the ceilings is accepted", atLimit.isError !== true, textOf(atLimit));
+
+  // A near-miss of an existing project, through a tool that never creates one:
+  // the refusal must hand back the slug the caller most likely meant.
+  const nearProject = await client.callTool({
+    name: "claim_work",
+    arguments: { project: "quillmarch", subject: "mcp/src/quill", agent: "agent-one" },
+  });
+  check(
+    "an unknown project is refused and the nearest existing slug is named",
+    nearProject.isError === true && textOf(nearProject).includes("quillmarsh"),
+    textOf(nearProject),
+  );
+  check(
+    "the near-project refusal still says there is no such project",
+    textOf(nearProject).includes("no project"),
+    textOf(nearProject),
+  );
+
+  const farProject = await client.callTool({
+    name: "claim_work",
+    arguments: { project: "nowhere-in-particular", subject: "mcp/src/quill", agent: "agent-one" },
+  });
+  check(
+    "an unknown project with nothing near it says so plainly",
+    farProject.isError === true &&
+      textOf(farProject).includes("no project") &&
+      textOf(farProject).includes("nothing near"),
+    textOf(farProject),
+  );
+
+  // Regression guard: the guarded publish must keep refusing a missing key,
+  // and must not create the card as a side effect of refusing it.
+  const ghostKey = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: "quillmarsh",
+      card_key: "quillmarsh-ghost",
+      expected_updated_at: "2026-01-01T00:00:00.000Z",
+    }),
+  });
+  check(
+    "a guarded publish on a card_key that does not exist is still refused",
+    ghostKey.isError === true && textOf(ghostKey).includes("no card"),
+    textOf(ghostKey),
+  );
+
+  // ------------------------------------ the typed twin is derived, not authored
+
+  // Each check derives its expectation FROM the typed value and looks for it in
+  // the prose. A check against hard-coded strings would keep passing if the two
+  // renderings drifted apart; this one fails the moment they do.
+  type TwinCard = { cardKey: string; summary: string };
+  type TwinChange = { changeKey: string; title: string };
+  const twinOf = (r: CallResult): Record<string, unknown> | undefined =>
+    (r.structuredContent as Record<string, unknown> | undefined) ?? undefined;
+
+  const twinList = await client.callTool({
+    name: "list_cards",
+    arguments: { project: "disputeworks", limit: 1 },
+  });
+  const twinListValue = twinOf(twinList);
+  const twinListCards = (twinListValue?.["cards"] ?? []) as TwinCard[];
+  const twinListText = textOf(twinList);
+  check(
+    "list_cards returns a typed twin whose cards length equals its returned count",
+    twinListValue !== undefined &&
+      Array.isArray(twinListValue["cards"]) &&
+      twinListCards.length === twinListValue["returned"] &&
+      twinListValue["returned"] === 1,
+    JSON.stringify(twinListValue),
+  );
+  // total is the pre-limit match count, the one number a typed client cannot recompute.
+  check(
+    "list_cards typed total is the pre-limit count, and the prose states the same pair",
+    typeof twinListValue?.["total"] === "number" &&
+      twinListValue["total"] > twinListCards.length &&
+      twinListText.includes(
+        `${String(twinListValue["returned"])} of ${String(twinListValue["total"])} shown`,
+      ),
+    twinListText,
+  );
+  check(
+    "every card in the list twin has its key and summary in the prose",
+    twinListCards.length > 0 &&
+      twinListCards.every(
+        (c) => twinListText.includes(c.cardKey) && twinListText.includes(c.summary),
+      ),
+    twinListText,
+  );
+
+  const twinFull = await client.callTool({
+    name: "list_cards",
+    arguments: { project: "disputeworks" },
+  });
+  const twinFullCards = (twinOf(twinFull)?.["cards"] ?? []) as TwinCard[];
+  check(
+    "an unlimited list twin carries all cards and every one is in the prose",
+    twinFullCards.length > 1 &&
+      twinOf(twinFull)?.["total"] === twinFullCards.length &&
+      twinOf(twinFull)?.["returned"] === twinFullCards.length &&
+      textOf(twinFull).includes(`# Cards (${String(twinFullCards.length)})`) &&
+      twinFullCards.every((c) => textOf(twinFull).includes(c.cardKey)),
+    JSON.stringify(twinOf(twinFull)),
+  );
+
+  const twinSearch = await client.callTool({
+    name: "search_context",
+    arguments: { query: "idempotency" },
+  });
+  const twinSearchValue = twinOf(twinSearch);
+  const twinSearchCards = (twinSearchValue?.["cards"] ?? []) as TwinCard[];
+  const twinSearchChanges = (twinSearchValue?.["changes"] ?? []) as TwinChange[];
+  const twinSearchText = textOf(twinSearch);
+  check(
+    "search_context returns both arrays, no coverage when something matched, and the prose names every key",
+    Array.isArray(twinSearchValue?.["cards"]) &&
+      Array.isArray(twinSearchValue?.["changes"]) &&
+      twinSearchCards.length > 0 &&
+      twinSearchChanges.length > 0 &&
+      twinSearchValue?.["coverage"] === undefined &&
+      twinSearchCards.every((c) => twinSearchText.includes(c.cardKey)) &&
+      twinSearchChanges.every((c) => twinSearchText.includes(c.changeKey)),
+    twinSearchText,
+  );
+
+  const twinVoid = await client.callTool({
+    name: "search_context",
+    arguments: { project: "disputeworks", query: "zzqxnomatchterm" },
+  });
+  const twinVoidValue = twinOf(twinVoid);
+  const twinCoverage = twinVoidValue?.["coverage"] as
+    | { cards: number; changes: number; lastPublishedAt: string | null }
+    | undefined;
+  // A client must be able to render the void itself, so the counts travel with
+  // the empty arrays; the prose must state those same counts.
+  check(
+    "an empty search returns empty arrays plus coverage, and the prose states the same counts",
+    twinVoid.isError !== true &&
+      Array.isArray(twinVoidValue?.["cards"]) &&
+      (twinVoidValue["cards"] as unknown[]).length === 0 &&
+      (twinVoidValue["changes"] as unknown[]).length === 0 &&
+      twinCoverage !== undefined &&
+      twinCoverage.cards === twinFullCards.length &&
+      textOf(twinVoid).includes(
+        `${String(twinCoverage.cards)} cards and ${String(twinCoverage.changes)} change notes`,
+      ),
+    textOf(twinVoid),
+  );
+
+  // Only the two list tools earn a typed twin; a sentence or a confirmation does not.
+  const twinOthers = await Promise.all([
+    client.callTool({ name: "list_projects", arguments: {} }),
+    client.callTool({ name: "recent_changes", arguments: {} }),
+    client.callTool({ name: "whats_being_worked_on", arguments: { project: "checkout" } }),
+  ]);
+  check(
+    "the other tools return no typed twin",
+    twinOthers.every((r) => r.structuredContent === undefined),
+    JSON.stringify(twinOthers.map((r) => r.structuredContent)),
+  );
+
+  // A mis-encoded byte once shipped inside the DISPUTED label and reached the
+  // reader as the replacement character. Asserting it is absent keeps a broken
+  // encoding visible instead of letting it render as punctuation on every card.
+  const encodingProbe = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: "disputeworks" },
+    }),
+  );
+  check(
+    "no replacement character leaks into rendered output",
+    !encodingProbe.includes("\uFFFD"),
+    encodingProbe,
+  );
+
+  // ------------------------------------------------------ what a card is about
+
+  // Its own project, so the counts above cannot drift. One card for two readers, one
+  // for a single role, one that states none at all.
+  const rolesProject = "rolodex";
+  for (const [key, roles] of [
+    ["rounding-rule", ["BE", "FE"]],
+    ["deploy-window", ["CLOUD"]],
+    ["unattributed", []],
+  ] as const) {
+    await client.callTool({
+      name: "publish_context",
+      arguments: cardPayload({
+        project: rolesProject,
+        module: "roles",
+        card_key: key,
+        summary: `Rolessnap ${key}`,
+        roles,
+      }),
+    });
+  }
+
+  const allRoles = textOf(
+    await client.callTool({ name: "list_cards", arguments: { project: rolesProject } }),
+  );
+  check(
+    "a published card carries its roles into the prose",
+    allRoles.includes("roles: BE, FE") && allRoles.includes("roles: CLOUD"),
+    allRoles,
+  );
+  // Two of the three cards state a role; the third must render nothing rather than an
+  // empty line that reads like a role was recorded and lost.
+  check(
+    "a card that states no role renders no roles line at all",
+    allRoles.split("roles: ").length - 1 === 2,
+    allRoles,
+  );
+
+  const forFe = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: rolesProject, roles: ["FE"] },
+    }),
+  );
+  check(
+    "the roles filter takes the reader's side: an FE reader sees the two-role card",
+    forFe.includes("rounding-rule") && !forFe.includes("deploy-window"),
+    forFe,
+  );
+
+  const forBe = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: rolesProject, roles: ["BE"] },
+    }),
+  );
+  check(
+    "a card with several roles comes back for each of them, and the role-less one never does",
+    forBe.includes("rounding-rule") && !forBe.includes("unattributed"),
+    forBe,
+  );
+
+  const searchRoles = textOf(
+    await client.callTool({
+      name: "search_context",
+      arguments: { project: rolesProject, roles: ["CLOUD"] },
+    }),
+  );
+  check(
+    "search_context answers the same roles filter as list_cards",
+    searchRoles.includes("deploy-window") && !searchRoles.includes("rounding-rule"),
+    searchRoles,
+  );
+
+  const typedRoles = await client.callTool({
+    name: "list_cards",
+    arguments: { project: rolesProject, roles: ["FE"] },
+  });
+  const typedCard = (typedRoles.structuredContent as { cards?: { roles?: string[] }[] } | undefined)
+    ?.cards?.[0];
+  check(
+    "the typed twin carries the roles, not only the prose",
+    Array.isArray(typedCard?.roles) && typedCard.roles.includes("BE") && typedCard.roles.length === 2,
+    JSON.stringify(typedRoles.structuredContent),
+  );
+
+  // The database refuses an unknown role, and the tool schema refuses it one round trip
+  // earlier. The refusal has to name what exists, or the caller is left guessing.
+  const badRole = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: rolesProject,
+      module: "roles",
+      card_key: "bad-role",
+      summary: "A card claiming a role that does not exist",
+      roles: ["MOBILE"],
+    }),
+  });
+  check(
+    "an unknown role is refused, and the refusal names the vocabulary",
+    badRole.isError === true && textOf(badRole).includes("CLOUD"),
+    textOf(badRole),
   );
 
   await rival.close();
