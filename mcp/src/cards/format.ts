@@ -43,6 +43,7 @@ export function formatCard(card: StructuredCard): string {
       card.sourceRefs.map((r) => `${r.kind}: ${r.ref}`),
     ),
   ];
+  if (card.roles.length > 0) lines.push(`roles: ${card.roles.join(", ")}`);
   if (card.tags.length > 0) lines.push(`tags: ${card.tags.join(", ")}`);
   return lines.join("\n").trimEnd();
 }

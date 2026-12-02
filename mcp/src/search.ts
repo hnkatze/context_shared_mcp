@@ -1,6 +1,7 @@
 import * as z from "zod/v4";
 
 import { formatCard } from "./cards/format.js";
+import { ROLES } from "./cards/schema.js";
 import { formatChange } from "./changes/format.js";
 import { formatCoverage } from "./coverage.js";
 import type { CoverageScope } from "./coverage.js";
@@ -17,6 +18,13 @@ export const searchInputSchema = z.object({
   project: z.string().min(1).optional(),
   module: z.string().min(1).optional(),
   tags: z.array(z.string().min(1)).optional().describe("Matches an entry carrying any of these"),
+  roles: z
+    .array(z.enum(ROLES))
+    .optional()
+    .describe(
+      "Cards carrying any of these roles, e.g. ['FE']. Changes are role-less, so this " +
+        "narrows only the cards; omit to narrow nothing",
+    ),
   kind: z
     .enum(["card", "change", "both"])
     .default("both")

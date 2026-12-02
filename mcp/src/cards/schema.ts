@@ -4,6 +4,13 @@ import { sourceRefSchema } from "../refs.js";
 
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}[T ][\d:.+-]*Z?$/;
 
+/**
+ * The closed role vocabulary, mirrored by the cards_roles_known check in migration
+ * 0007. One list, two places that must agree: the database refuses anything else and
+ * the tool schema refuses it before a round trip.
+ */
+export const ROLES = ["BE", "FE", "MB", "CLOUD"] as const;
+
 export const decisionSchema = z.object({
   choice: z.string().min(1).max(500).describe("What was decided, at most 500 characters"),
   rejected: z
@@ -63,6 +70,16 @@ export const publishInputSchema = z.object({
       "Verifiable anchors, so a card written from a stale session can be checked. " +
         "At most 20 entries",
     ),
+  /**
+   * Who needs to know this: BE, FE, MB, CLOUD. A label, not a permission — an
+   * agent working on the front end still needs the rule it must not break. Omit
+   * it and the card states no role, which is different from stating any of them.
+   */
+  roles: z
+    .array(z.enum(ROLES))
+    .max(4)
+    .default([])
+    .describe("Any of BE, FE, MB, CLOUD; omit if the fact is not specific to one"),
   tags: z.array(z.string().min(1)).max(20).default([]).describe("At most 20 entries"),
   author: z.string().min(1),
   expected_updated_at: z
@@ -97,6 +114,13 @@ export const listCardsInputSchema = z.object({
     .array(z.string().min(1))
     .optional()
     .describe("Matches a card carrying any of these"),
+  roles: z
+    .array(z.enum(ROLES))
+    .optional()
+    .describe(
+      "Matches a card carrying any of these roles, e.g. ['FE'] for what a front-end " +
+        "reader needs. A card tagged BE and FE comes back for either; omit to narrow nothing",
+    ),
   card_key: z
     .string()
     .min(1)

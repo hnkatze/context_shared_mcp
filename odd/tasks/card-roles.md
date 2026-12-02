@@ -40,7 +40,7 @@ is the regression guard.
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1, S2, S3, S7 | inline (migration 0007 + its SQL test) | — |
+| T1 | S1, S2, S3, S7 | inline (migration 0007 + its SQL test) | `579b27d` |
 | T2 | S3, S4, S6 | inline (tool schemas, card repository, e2e) | — |
 | T3 | S2, S3 | inline (panel: display + filter) | — |
 

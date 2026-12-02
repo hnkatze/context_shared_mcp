@@ -23,6 +23,8 @@ export type Card = {
   readonly consumerNotes: readonly string[];
   readonly sourceRefs: readonly SourceRef[];
   readonly tags: readonly string[];
+  /** BE, FE, MB, CLOUD — what the fact is about. Empty means no role was stated. */
+  readonly roles: readonly string[];
   readonly author: string;
   readonly updatedAt: string;
   /** Disputes nobody has resolved yet; zero renders nothing. */
@@ -88,8 +90,8 @@ export async function publishCard(
   }>(
     `insert into cards (
        org_id, project_id, module, card_key, summary, why_not_obvious,
-       decisions, gotchas, consumer_notes, source_refs, tags, author
-     ) values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10::jsonb, $11, $12)
+       decisions, gotchas, consumer_notes, source_refs, tags, roles, author
+     ) values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10::jsonb, $11, $12, $13)
      on conflict (project_id, card_key) do update set
        module          = excluded.module,
        summary         = excluded.summary,
@@ -99,6 +101,7 @@ export async function publishCard(
        consumer_notes  = excluded.consumer_notes,
        source_refs     = excluded.source_refs,
        tags            = excluded.tags,
+       roles           = excluded.roles,
        author          = excluded.author
      returning card_key, (xmax = 0) as created, updated_at`,
     [
@@ -113,6 +116,7 @@ export async function publishCard(
       input.consumer_notes,
       JSON.stringify(input.source_refs),
       input.tags,
+      input.roles,
       input.author,
     ],
   );
@@ -139,6 +143,7 @@ type CardRow = {
   consumer_notes: readonly string[];
   source_refs: readonly SourceRef[];
   tags: readonly string[];
+  roles: readonly string[];
   author: string;
   updated_at: Date;
   open_disputes: number;
@@ -152,7 +157,7 @@ async function runSearch(
 ): Promise<readonly Card[]> {
   const result = await client.query<CardRow>(
     `select c.card_key, p.slug as project, c.module, c.summary, c.why_not_obvious,
-            c.decisions, c.gotchas, c.consumer_notes, c.source_refs, c.tags,
+            c.decisions, c.gotchas, c.consumer_notes, c.source_refs, c.tags, c.roles,
             c.author, c.updated_at, q.open_disputes
        from cards c
        join projects p on p.id = c.project_id
@@ -164,6 +169,7 @@ async function runSearch(
       where ($1::text is null or p.slug = $1)
         and ($2::text is null or c.module = $2)
         and ($3::text[] is null or c.tags && $3)
+        and ($7::text[] is null or c.roles && $7)
         and ($4::text is null
              or c.search_vector @@ (case when $6::bool then to_tsquery('simple', $4) else websearch_to_tsquery('simple', $4) end))
       order by case
@@ -179,6 +185,7 @@ async function runSearch(
       queryText,
       input.limit,
       loose,
+      input.roles ?? null,
     ],
   );
 
@@ -193,6 +200,7 @@ async function runSearch(
     consumerNotes: row.consumer_notes,
     sourceRefs: row.source_refs,
     tags: row.tags,
+    roles: row.roles,
     author: row.author,
     updatedAt: row.updated_at.toISOString(),
     openDisputes: row.open_disputes,
@@ -245,7 +253,7 @@ export async function listCards(
 ): Promise<CardPage> {
   const result = await client.query<ListedRow>(
     `select c.card_key, p.slug as project, c.module, c.summary, c.why_not_obvious,
-            c.decisions, c.gotchas, c.consumer_notes, c.source_refs, c.tags,
+            c.decisions, c.gotchas, c.consumer_notes, c.source_refs, c.tags, c.roles,
             c.author, c.updated_at,
             q.open_disputes, s.change_key as stale_by, s.occurred_at as stale_at,
             count(*) over () as total
@@ -265,6 +273,7 @@ export async function listCards(
       where ($1::text is null or p.slug = $1)
         and ($2::text is null or c.module = $2)
         and ($3::text[] is null or c.tags && $3)
+        and ($8::text[] is null or c.roles && $8)
         and ($4::text is null or c.card_key = $4)
         and ($5::bool = false or s.change_key is not null)
         and ($6::bool = false or q.open_disputes > 0)
@@ -278,6 +287,7 @@ export async function listCards(
       input.stale_only,
       input.disputed_only,
       input.limit,
+      input.roles ?? null,
     ],
   );
 
@@ -295,6 +305,7 @@ export async function listCards(
       consumerNotes: row.consumer_notes,
       sourceRefs: row.source_refs,
       tags: row.tags,
+      roles: row.roles,
       author: row.author,
       updatedAt: row.updated_at.toISOString(),
       openDisputes: row.open_disputes,

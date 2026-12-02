@@ -1620,6 +1620,110 @@ async function main(): Promise<void> {
     encodingProbe,
   );
 
+  // ------------------------------------------------------ what a card is about
+
+  // Its own project, so the counts above cannot drift. One card for two readers, one
+  // for a single role, one that states none at all.
+  const rolesProject = "rolodex";
+  for (const [key, roles] of [
+    ["rounding-rule", ["BE", "FE"]],
+    ["deploy-window", ["CLOUD"]],
+    ["unattributed", []],
+  ] as const) {
+    await client.callTool({
+      name: "publish_context",
+      arguments: cardPayload({
+        project: rolesProject,
+        module: "roles",
+        card_key: key,
+        summary: `Rolessnap ${key}`,
+        roles,
+      }),
+    });
+  }
+
+  const allRoles = textOf(
+    await client.callTool({ name: "list_cards", arguments: { project: rolesProject } }),
+  );
+  check(
+    "a published card carries its roles into the prose",
+    allRoles.includes("roles: BE, FE") && allRoles.includes("roles: CLOUD"),
+    allRoles,
+  );
+  // Two of the three cards state a role; the third must render nothing rather than an
+  // empty line that reads like a role was recorded and lost.
+  check(
+    "a card that states no role renders no roles line at all",
+    allRoles.split("roles: ").length - 1 === 2,
+    allRoles,
+  );
+
+  const forFe = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: rolesProject, roles: ["FE"] },
+    }),
+  );
+  check(
+    "the roles filter takes the reader's side: an FE reader sees the two-role card",
+    forFe.includes("rounding-rule") && !forFe.includes("deploy-window"),
+    forFe,
+  );
+
+  const forBe = textOf(
+    await client.callTool({
+      name: "list_cards",
+      arguments: { project: rolesProject, roles: ["BE"] },
+    }),
+  );
+  check(
+    "a card with several roles comes back for each of them, and the role-less one never does",
+    forBe.includes("rounding-rule") && !forBe.includes("unattributed"),
+    forBe,
+  );
+
+  const searchRoles = textOf(
+    await client.callTool({
+      name: "search_context",
+      arguments: { project: rolesProject, roles: ["CLOUD"] },
+    }),
+  );
+  check(
+    "search_context answers the same roles filter as list_cards",
+    searchRoles.includes("deploy-window") && !searchRoles.includes("rounding-rule"),
+    searchRoles,
+  );
+
+  const typedRoles = await client.callTool({
+    name: "list_cards",
+    arguments: { project: rolesProject, roles: ["FE"] },
+  });
+  const typedCard = (typedRoles.structuredContent as { cards?: { roles?: string[] }[] } | undefined)
+    ?.cards?.[0];
+  check(
+    "the typed twin carries the roles, not only the prose",
+    Array.isArray(typedCard?.roles) && typedCard.roles.includes("BE") && typedCard.roles.length === 2,
+    JSON.stringify(typedRoles.structuredContent),
+  );
+
+  // The database refuses an unknown role, and the tool schema refuses it one round trip
+  // earlier. The refusal has to name what exists, or the caller is left guessing.
+  const badRole = await client.callTool({
+    name: "publish_context",
+    arguments: cardPayload({
+      project: rolesProject,
+      module: "roles",
+      card_key: "bad-role",
+      summary: "A card claiming a role that does not exist",
+      roles: ["MOBILE"],
+    }),
+  });
+  check(
+    "an unknown role is refused, and the refusal names the vocabulary",
+    badRole.isError === true && textOf(badRole).includes("CLOUD"),
+    textOf(badRole),
+  );
+
   await rival.close();
   await client.close();
 
