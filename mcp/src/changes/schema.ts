@@ -123,6 +123,13 @@ export const publishChangeInputSchema = z.object({
         "if somebody republished the note since, and the refusal names who did. " +
         "Omit it and the publish overwrites in place.",
     ),
+  create_project: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Only after a refusal: confirms the new project is meant to sit beside the " +
+        "similar one already on the board, rather than being a misspelling of it.",
+    ),
 });
 
 export const recentChangesInputSchema = z.object({

@@ -92,6 +92,13 @@ export const publishInputSchema = z.object({
         "if somebody republished the card since, and the refusal names who did. " +
         "Omit it and the publish overwrites in place.",
     ),
+  create_project: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Only after a refusal: confirms the new project is meant to sit beside the " +
+        "similar one already on the board, rather than being a misspelling of it.",
+    ),
 });
 
 export type PublishInput = z.infer<typeof publishInputSchema>;

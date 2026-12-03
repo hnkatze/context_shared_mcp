@@ -11,6 +11,33 @@ export type Project = {
   readonly lastPublishedAt: string | null;
 };
 
+export type ResolvedProject = {
+  readonly id: string;
+  readonly slug: string;
+  readonly created: boolean;
+};
+
+export class ConfusableProjectError extends Error {
+  constructor(
+    readonly slug: string,
+    readonly nearest: readonly string[],
+  ) {
+    super(
+      `Nothing published. "${slug}" does not exist yet, but this organization ` +
+        `already has ${nearest.map((s) => `"${s}"`).join(", ")}. Publish under ` +
+        `that one, or repeat the call with create_project: true if the split is deliberate.`,
+    );
+    this.name = "ConfusableProjectError";
+  }
+}
+
+export class UnusableProjectNameError extends Error {
+  constructor(readonly attempted: string) {
+    super(`"${attempted}" leaves no letters or digits to name a project with.`);
+    this.name = "UnusableProjectNameError";
+  }
+}
+
 /**
  * Both entities on the board hang off a project, so the counts are reported
  * side by side: a project with cards and no changes reads very differently from
@@ -47,16 +74,57 @@ export async function listProjects(client: PoolClient): Promise<readonly Project
   }));
 }
 
+/**
+ * A project is a name, not a registration: an unknown one is created on the
+ * spot, unless it reads as a misspelling of a project that already exists.
+ * @throws ConfusableProjectError when a near-miss is found and allowCreate is false
+ */
+export async function resolveProject(
+  client: PoolClient,
+  orgId: string,
+  name: string,
+  allowCreate: boolean,
+): Promise<ResolvedProject> {
+  const slug = toSlug(name);
+  if (slug === "") throw new UnusableProjectNameError(name);
+
+  const existing = await client.query<{ id: string }>(
+    "select id from projects where slug = $1",
+    [slug],
+  );
+  const found = existing.rows[0]?.id;
+  if (found !== undefined) return { id: found, slug, created: false };
+
+  if (!allowCreate) {
+    const nearest = (await listProjects(client))
+      .map((project) => project.slug)
+      .filter((candidate) => isConfusable(slug, candidate));
+    if (nearest.length > 0) throw new ConfusableProjectError(slug, nearest);
+  }
+
+  // Two agents can publish into the same new project at once; the conflict
+  // clause makes the loser read the winner's row instead of failing.
+  const inserted = await client.query<{ id: string; created: boolean }>(
+    `insert into projects (org_id, slug, name) values ($1, $2, $3)
+       on conflict (org_id, slug) do update set name = projects.name
+     returning id, (xmax = 0) as created`,
+    [orgId, slug, name.trim()],
+  );
+  const project = inserted.rows[0];
+  if (project === undefined) throw new Error("project upsert returned no row");
+  return { id: project.id, slug, created: project.created };
+}
+
 const MAX_SUGGESTIONS = 5;
 
 /** Ceiling on how many existing keys a refusal lists. */
 export const MAX_LISTED_KEYS = 20;
 
 /**
- * An unknown slug is a refusal, and the refusal names the nearest existing slugs so a
- * typo is fixable without another round trip. Nothing on this board creates a project:
- * they are created in the panel, by a human who decided the project exists. That is why
- * this is the only way in for a publisher.
+ * For tools that never create a project: an unknown slug is a refusal, and the
+ * refusal names the nearest existing slugs so a typo is fixable without another
+ * round trip. "Near" is decided by isConfusable, the same rule that guards
+ * creation, so the two cannot drift apart.
  * @param action what the tool is, e.g. "A claim", used in the refusal
  * @throws Error naming up to five nearest slugs, or saying plainly there are none
  */
@@ -93,8 +161,8 @@ export async function requireExistingProject(
       ? "There is nothing near that name on the board; list_projects shows what exists."
       : `Did you mean ${nearest.map((s) => `\`${s}\``).join(", ")}?`;
   throw new Error(
-    `There is no project \`${project}\` on this board. ${action} never creates one ` +
-      `— projects are created in the panel — so nothing was written. ${hint}`,
+    `There is no project \`${project}\` on this board. ${action} never creates ` +
+      `one — publishing does — so nothing was written. ${hint}`,
   );
 }
 

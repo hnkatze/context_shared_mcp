@@ -1,8 +1,7 @@
 import type { PoolClient } from "pg";
 
 import { looseQuery } from "../fts.js";
-import { toSlug } from "../slug.js";
-import { describeKeys, listKeys, requireExistingProject } from "../projects.js";
+import { describeKeys, listKeys, resolveProject } from "../projects.js";
 import type { SourceRef } from "../refs.js";
 import type { SearchInput } from "../search.js";
 import type { PublishChangeInput, RecentChangesInput } from "./schema.js";
@@ -35,6 +34,7 @@ export type PublishChangeResult = {
   readonly changeKey: string;
   readonly created: boolean;
   readonly project: string;
+  readonly projectCreated: boolean;
   readonly updatedAt: string;
   readonly supersededCards: readonly string[];
 };
@@ -44,9 +44,7 @@ export async function publishChange(
   orgId: string,
   input: PublishChangeInput,
 ): Promise<PublishChangeResult> {
-  // No creation here either: a change note lands in a project the panel created.
-  const projectId = await requireExistingProject(client, input.project, "Publishing a change");
-  const projectSlug = toSlug(input.project);
+  const project = await resolveProject(client, orgId, input.project, input.create_project);
 
   // A guarded publish locks the row before reading it, which is what makes the
   // check and the write one step: a competing publish blocks here and then
@@ -56,17 +54,17 @@ export async function publishChange(
       `select author, updated_at from change_notes
         where project_id = $1 and change_key = $2
           for update`,
-      [projectId, input.change_key],
+      [project.id, input.change_key],
     );
     const held = current.rows[0];
     if (held === undefined) {
       // Same reason as the card path: the refusal hands back the keys that do
       // exist instead of sending the caller off to look for them.
-      const listed = await listKeys(client, projectId, "change");
+      const listed = await listKeys(client, project.id, "change");
       throw new Error(
-        `There is no change note \`${input.change_key}\` in ${projectSlug} to ` +
+        `There is no change note \`${input.change_key}\` in ${project.slug} to ` +
           "correct: `expected_updated_at` was given, so nothing was created. " +
-          describeKeys(projectSlug, "change", listed),
+          describeKeys(project.slug, "change", listed),
       );
     }
     // Compared as the strings the server hands out, never in SQL: updated_at
@@ -118,7 +116,7 @@ export async function publishChange(
      returning change_key, (xmax = 0) as created, updated_at`,
     [
       orgId,
-      projectId,
+      project.id,
       input.module,
       input.change_key,
       input.title,
@@ -142,7 +140,8 @@ export async function publishChange(
     changeKey: row.change_key,
     created: row.created,
     updatedAt: row.updated_at.toISOString(),
-    project: projectSlug,
+    project: project.slug,
+    projectCreated: project.created,
     supersededCards: input.supersedes_cards,
   };
 }

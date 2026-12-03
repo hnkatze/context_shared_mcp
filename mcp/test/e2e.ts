@@ -126,24 +126,11 @@ function makeTransport(apiKey: string): StdioClientTransport {
 
 
 /**
- * Publishing never creates a project, so the suite provisions the ones it uses the same way
- * the panel does: a row, under the tenant, before anything else runs. Names are kept apart
- * on purpose — the near-miss guard refuses a slug that reads like an existing one.
+ * The suite asserts insert-versus-update and first-time project creation, so it
+ * cannot inherit either from a previous run. Clearing through the same tenant
+ * mechanism the server uses keeps the test honest about what an ordinary role may do.
  */
-const SUITE_PROJECTS: readonly (readonly [string, string])[] = [
-  ["ledgerworks", "Ledger Works"],
-  ["disputeworks", "Dispute Works"],
-  ["quillmarsh", "Quill Marsh"],
-  ["rolodex", "Rolodex"],
-  ["zzyzx-unrelated", "Zzyzx Unrelated"],
-];
-
-/**
- * The suite asserts insert-versus-update and a refusal for an unknown project, so it
- * cannot inherit either from a previous run. Clearing through the same tenant mechanism
- * the server uses keeps the test honest about what an ordinary role may do.
- */
-async function resetBoard(): Promise<void> {
+async function resetCards(): Promise<void> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL });
   try {
     for (const key of [API_KEY, RIVAL_KEY]) {
@@ -163,13 +150,6 @@ async function resetBoard(): Promise<void> {
         await client.query("delete from change_notes");
         await client.query("delete from cards");
         await client.query("delete from projects where slug not in ('checkout', 'billing')");
-        for (const [slug, name] of SUITE_PROJECTS) {
-          await client.query(
-            "insert into projects (org_id, slug, name) values ($1, $2, $3) " +
-              "on conflict (org_id, slug) do nothing",
-            [orgId, slug, name],
-          );
-        }
         await client.query("commit");
       } finally {
         client.release();
@@ -181,7 +161,7 @@ async function resetBoard(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  await resetBoard();
+  await resetCards();
 
   const client = new Client({ name: "context-shared-e2e", version: "0.1.0" });
   const transport = makeTransport(API_KEY);
@@ -369,13 +349,12 @@ async function main(): Promise<void> {
   });
   check("a thin why_not_obvious is rejected", thin.isError === true, textOf(thin));
 
-  // ------------------------------------------ a project exists because a human made it
+  // ------------------------------------------ a project is a name, not a registration
 
-  // Typed as a human would: the name slugs to the project that the panel created.
-  const byHumanName = await client.callTool({
+  const newProject = await client.callTool({
     name: "publish_context",
     arguments: cardPayload({
-      project: "Zzyzx Unrelated",
+      project: "BipBip BackOffice",
       module: "db",
       card_key: "pooler-limit",
       summary: "Serverless callers must dial the transaction pooler",
@@ -384,65 +363,52 @@ async function main(): Promise<void> {
     }),
   });
   check(
-    "a human-typed project name resolves to the slug that exists",
-    textOf(byHumanName).startsWith("Published") &&
-      textOf(byHumanName).includes("zzyzx-unrelated"),
-    textOf(byHumanName),
+    "publishing under an unknown name creates the project",
+    textOf(newProject).startsWith("Published") &&
+      textOf(newProject).includes("bipbip-backoffice"),
+    textOf(newProject),
   );
 
-  // The premise of the whole tool: publishing never creates a project, because creating one
-  // is a decision a human makes in the panel.
-  const unknownTarget = await client.callTool({
-    name: "publish_context",
-    arguments: cardPayload({
-      project: "not-on-this-board",
-      card_key: "should-not-land",
-      why_not_obvious: POOLER_WHY,
-    }),
-  });
+  const withNew = textOf(await client.callTool({ name: "list_projects", arguments: {} }));
   check(
-    "publishing into an unknown project is refused and says nothing was written",
-    unknownTarget.isError === true &&
-      textOf(unknownTarget).includes("never creates one") &&
-      textOf(unknownTarget).includes("created in the panel"),
-    textOf(unknownTarget),
+    "the created project keeps the name as written",
+    withNew.includes("`bipbip-backoffice` — BipBip BackOffice"),
+    withNew,
   );
 
-  const afterRefusal = textOf(await client.callTool({ name: "list_projects", arguments: {} }));
-  check(
-    "the refused publish created no project",
-    !afterRefusal.includes("not-on-this-board"),
-    afterRefusal,
-  );
-
-  // A typo is the common case, so the refusal hands back the name that was meant.
   const confusable = await client.callTool({
     name: "publish_context",
     arguments: cardPayload({
-      project: "quillmarch",
+      project: "bipbipbackoffice",
       card_key: "typo-card",
       why_not_obvious: POOLER_WHY,
     }),
   });
   check(
-    "a near-miss is refused and names the project that was meant",
-    confusable.isError === true && textOf(confusable).includes("quillmarsh"),
+    "a near-miss name is refused instead of forking the board",
+    confusable.isError === true && textOf(confusable).includes("bipbip-backoffice"),
     textOf(confusable),
   );
 
-  // No knob re-enables creation: the boundary belongs to the tool, not to a flag.
+  const afterRefusal = textOf(await client.callTool({ name: "list_projects", arguments: {} }));
+  check(
+    "the refused name created nothing",
+    !afterRefusal.includes("`bipbipbackoffice`"),
+    afterRefusal,
+  );
+
   const forced = await client.callTool({
     name: "publish_context",
     arguments: cardPayload({
-      project: "quillmarch",
+      project: "bipbipbackoffice",
       card_key: "typo-card",
       why_not_obvious: POOLER_WHY,
       create_project: true,
     }),
   });
   check(
-    "there is no create_project escape hatch left",
-    forced.isError === true && textOf(forced).includes("quillmarsh"),
+    "create_project overrides the guard when the split is deliberate",
+    textOf(forced).startsWith("Published"),
     textOf(forced),
   );
 
@@ -1498,7 +1464,7 @@ async function main(): Promise<void> {
 
   const farProject = await client.callTool({
     name: "claim_work",
-    arguments: { project: "nowhere-in-particular", subject: "mcp/src/quill", agent: "agent-one" },
+    arguments: { project: "zzyzx-unrelated", subject: "mcp/src/quill", agent: "agent-one" },
   });
   check(
     "an unknown project with nothing near it says so plainly",
