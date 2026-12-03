@@ -75,8 +75,10 @@ begin
 exception when insufficient_privilege then null;
 end $$;
 
--- Borrowing the project of another org while keeping your own org_id is now
--- refused by the composite foreign key, which no role can talk its way past.
+-- Borrowing the project of another org while keeping your own org_id is refused, and since
+-- 0010 it is refused earlier: the module trigger reaches the database before the card's own
+-- composite foreign key does, and the module it derives belongs to the foreign project. Which
+-- of the two refuses first is an implementation detail; that the card is refused is not.
 do $$
 begin
   insert into cards (org_id, project_id, module, card_key, summary, why_not_obvious, author)
@@ -86,7 +88,7 @@ begin
           'confused');
   raise exception 'card was attached to a foreign project';
 exception
-  when foreign_key_violation then null;
+  when foreign_key_violation or insufficient_privilege then null;
 end $$;
 
 -- The quality gate: a thin why_not_obvious is not a card.
