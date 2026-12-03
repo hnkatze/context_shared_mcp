@@ -11,10 +11,30 @@ start editing*.
 | Shape | a durable fact, rewritten in place | a dated event, anchored to a commit |
 | Tool | \`publish_context\` | \`publish_change\` |
 | Gate | \`why_not_obvious\`, 40 chars | at least one \`source_refs\` entry |
+| Roles | \`roles\`: BE, FE, MB, CLOUD | none — a change is organization-wide |
 
-Tenancy is \`organization -> project -> card\`. Your API key names the
-organization and nothing else: every project inside it is yours to read and to
-write, which is the entire point of a shared board.
+\`roles\` on a card says **who needs to know it**, and it is a label, not a
+permission: a fact about rounding is relevant to whoever consumes the endpoint,
+and the board must not hide a BE rule from the FE agent about to break it. Put
+every role it concerns — a fact often concerns more than one — and leave it off
+when the fact is not specific to any. Filter with \`roles: ["FE"]\` in
+\`search_context\` and \`list_cards\`; a card tagged BE and FE comes back for
+either.
+
+Tenancy is \`organization -> project -> card\`. **Your key decides all three
+things you can do**, and it is resolved on every request:
+
+- **The organization.** Never more than one; another organization's board is not
+  hidden from you, it does not exist in your queries.
+- **The projects, optionally.** A key issued for specific projects sees only
+  those. Their siblings are invisible — not filtered out of a listing, invisible:
+  you cannot read them by key, by search or by guessing a slug.
+- **Read or write.** A read key searches and reads. It cannot publish, report a
+  dispute or claim work: the database refuses the write, so a tool that let you
+  try would only cost you a round trip.
+
+\`list_projects\` tells you what your key actually reaches, which is the cheapest
+way to find out before you publish into the wrong place.
 
 ## Before you ask a teammate
 
@@ -189,6 +209,14 @@ module's consumers cannot learn from the code or the OpenAPI spec) and **change
 notes** (dated accounts of what somebody shipped and what you must do about it).
 Treat it as the first place to look and the last step of any non-obvious work.
 
+## What your key decides
+
+Your key fixes three things and the database enforces all of them: the
+organization, optionally a set of projects, and whether you may write. A key
+issued for specific projects does not see their siblings at all, and a read key
+cannot publish, claim or report — trying costs a round trip, not a refusal you
+can argue with. \`list_projects\` shows what your key actually reaches.
+
 ## Read before you ask
 
 Before asking a teammate how a module behaves, and before assuming a spec tells
@@ -240,6 +268,9 @@ contract, a scope that is not in the type, an ordering the spec omits — call
 - \`project\` is a plain name; it is created on first use. A near-miss of an
   existing name is refused — publish under the neighbour it names, or repeat
   with \`create_project: true\`.
+- \`roles\` says who needs the fact — BE, FE, MB, CLOUD — and it is a label, not
+  a permission. List every role it concerns; leave it off when it is not
+  specific to one. A card tagged BE and FE comes back to either reader.
 
 ## Do not erase somebody else
 

@@ -602,6 +602,24 @@ async function main(): Promise<void> {
     guide.includes("source_refs") && guide.includes("rumour"),
     guide,
   );
+  // The guide is the contract an agent learns first. A sentence that used to be true and is not
+  // any more is worse than a missing one: this is the check that pins the correction.
+  check(
+    "usage_guide says the key carries its own scope",
+    guide.includes("Your key decides all three") && guide.includes("Read or write"),
+    guide,
+  );
+  check(
+    "usage_guide says a read key cannot write",
+    guide.includes("the database refuses the write"),
+    guide,
+  );
+  check(
+    "usage_guide documents roles as labels",
+    guide.includes("who needs to know it") && guide.includes("BE, FE, MB, CLOUD"),
+    guide,
+  );
+
   check(
     "usage_guide names the tools it documents",
     guide.includes("publish_context") &&
