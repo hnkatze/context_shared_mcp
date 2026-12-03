@@ -5,6 +5,11 @@ import pg from "pg";
 const DATABASE_URL = "postgres://mcp_app:mcp@localhost:55432/context_shared";
 const API_KEY = "ctx_dev_key";
 const RIVAL_KEY = "ctx_rival_key";
+/** A key scoped to one project: the half of the scope rule the org-wide keys cannot exercise. */
+const SCOPED_KEY = "ctx_scoped_probe";
+const SCOPED_PROJECT = "checkout";
+/** Another project of the same organization, outside the key above. */
+const OTHER_PROJECT = "billing";
 
 const WHY =
   "The Swagger shows a plain string field, but the key is only unique within a " +
@@ -150,6 +155,24 @@ async function resetCards(): Promise<void> {
         await client.query("delete from change_notes");
         await client.query("delete from cards");
         await client.query("delete from projects where slug not in ('checkout', 'billing')");
+        // La key acotada que usan las aserciones de alcance: existe sólo para esta suite.
+        await client.query(
+          `insert into api_keys (org_id, name, key_prefix, key_hash, role)
+           values ($1, 'scoped-probe', 'ctx_scoped_p',
+                   encode(sha256(convert_to($2, 'utf8')), 'hex'), 'write')
+           on conflict (key_hash) do nothing`,
+          [orgId, SCOPED_KEY],
+        );
+        await client.query(
+          `insert into api_key_projects (api_key_id, org_id, project_id)
+           select k.id, k.org_id, p.id
+             from api_keys k
+             join projects p on p.org_id = k.org_id
+            where k.key_hash = encode(sha256(convert_to($1, 'utf8')), 'hex')
+              and p.slug = $2
+           on conflict do nothing`,
+          [SCOPED_KEY, SCOPED_PROJECT],
+        );
         await client.query("commit");
       } finally {
         client.release();
@@ -1742,6 +1765,44 @@ async function main(): Promise<void> {
     textOf(badRole),
   );
 
+  // ------------------------------------------- what a project-scoped key may and may not do
+
+  const scoped = new Client({ name: "context-shared-e2e-scoped", version: "0.1.0" });
+  await scoped.connect(makeTransport(SCOPED_KEY));
+
+  const invented = await scoped.callTool({
+    name: "publish_context",
+    arguments: cardPayload({ project: "a-project-it-cannot-reach", card_key: "scoped-invent" }),
+  });
+  check(
+    "a project-scoped key cannot create a project, and the refusal says why",
+    invented.isError === true && textOf(invented).includes("organization-wide"),
+    textOf(invented),
+  );
+
+  const inside = await scoped.callTool({
+    name: "publish_context",
+    arguments: cardPayload({ project: SCOPED_PROJECT, card_key: "scoped-inside" }),
+  });
+  check(
+    "and it still publishes inside its own project",
+    textOf(inside).startsWith("Published"),
+    textOf(inside),
+  );
+
+  // A sibling project exists but is invisible to this key, so the publish lands on the same
+  // refusal -- and the message has to be honest about both cases.
+  const outside = await scoped.callTool({
+    name: "publish_context",
+    arguments: cardPayload({ project: OTHER_PROJECT, card_key: "scoped-outside" }),
+  });
+  check(
+    "a publish outside its projects is refused, saying the project may exist outside the scope",
+    outside.isError === true && textOf(outside).includes("outside the"),
+    textOf(outside),
+  );
+
+  await scoped.close();
   await rival.close();
   await client.close();
 

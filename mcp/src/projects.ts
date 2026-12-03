@@ -31,6 +31,29 @@ export class ConfusableProjectError extends Error {
   }
 }
 
+/**
+ * A key scoped to projects cannot create one, and the database is what says so: the new project
+ * would fall outside the key's own scope. This error exists to say that in words, instead of
+ * letting `row-level security policy for table "projects"` reach a caller who cannot act on it.
+ */
+export class ProjectOutOfScopeError extends Error {
+  constructor(
+    readonly slug: string,
+    readonly reachable: readonly string[],
+  ) {
+    const into =
+      reachable.length === 0
+        ? "Publish into one of its projects"
+        : `Publish into ${reachable.map((s) => `\`${s}\``).join(", ")}`;
+    super(
+      `Nothing published: this key cannot reach a project called "${slug}", and a key scoped to ` +
+        `projects cannot create one -- either the name is new, or the project exists outside the ` +
+        `key's scope. ${into}, or ask for an organization-wide key.`,
+    );
+    this.name = "ProjectOutOfScopeError";
+  }
+}
+
 export class UnusableProjectNameError extends Error {
   constructor(readonly attempted: string) {
     super(`"${attempted}" leaves no letters or digits to name a project with.`);
@@ -100,6 +123,19 @@ export async function resolveProject(
       .map((project) => project.slug)
       .filter((candidate) => isConfusable(slug, candidate));
     if (nearest.length > 0) throw new ConfusableProjectError(slug, nearest);
+  }
+
+  // Asked BEFORE attempting the insert, on purpose. The row-level policy is still the
+  // authority -- a scoped key cannot create a project, because the new project would fall
+  // outside its own scope -- but once that policy refuses, the transaction is aborted and no
+  // further query can run, so the explanation could not name what the key does reach.
+  // app.current_project_ids() is the same value the policy reads, so the two cannot disagree.
+  const scope = await client.query<{ org_wide: boolean }>(
+    "select app.current_project_ids() is null as org_wide",
+  );
+  if (scope.rows[0]?.org_wide === false) {
+    const reachable = (await listProjects(client)).map((project) => project.slug);
+    throw new ProjectOutOfScopeError(slug, reachable);
   }
 
   // Two agents can publish into the same new project at once; the conflict

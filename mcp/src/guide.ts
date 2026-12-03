@@ -33,6 +33,13 @@ things you can do**, and it is resolved on every request:
   dispute or claim work: the database refuses the write, so a tool that let you
   try would only cost you a round trip.
 
+**Creating a project needs a key that reaches the whole organization.** Publishing
+into a name that does not exist creates it, but a key scoped to projects cannot:
+the new project would fall outside its own scope, so the refusal names the projects
+the key does reach. If the project you need is not there, either publish into one
+of yours or ask a human for an organization-wide key -- the panel is where projects
+are minted deliberately.
+
 \`list_projects\` tells you what your key actually reaches, which is the cheapest
 way to find out before you publish into the wrong place.
 
